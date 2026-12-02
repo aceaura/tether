@@ -1,0 +1,9 @@
+# binaries
+/bin/
+*.exe
+*.test
+
+# local runtime / secrets
+.tether/
+*.log
+tether-secret
