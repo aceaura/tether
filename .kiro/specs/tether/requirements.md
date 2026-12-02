@@ -7,13 +7,19 @@
 远端只要能上网，就能临时拴上一个接入器，让任意 harness 里的 skill 通过命令行调试远端
 环境，用完即走。
 
-组件命名：接入器 `tether-agent`、本地 CLI `tether`、中继 `tether-relay`、可选
-`tether-mcp`。
+中转采用 **AWS Lambda WS 模式**：API Gateway WebSocket API 作为公网 WSS 端点，`$connect` /
+`$disconnect` / `$default` 三条路由各挂一个 Lambda，配对与会话映射存 DynamoDB，转发走
+`@connections` 的 `PostToConnection`。运营者只在部署这套栈时用一次 AWS 凭证；agent 与
+client 两端只看到一个普通的 `wss://` 地址，不需要任何 AWS 凭证。
+
+组件命名：接入器 `tether-agent`、本地 CLI `tether`、中继 `tether-relay-lambda`（默认）/
+`tether-relay`（可选自建，同一线路协议）、可选 `tether-mcp`。
 
 ## 术语
 
 - **agent**：远端临时运行的接入器进程（`tether-agent`）。
-- **relay**：公网中继（`tether-relay`），负责配对与转发密文，看不到命令与结果明文。
+- **relay**：公网中继，负责配对与转发密文，看不到命令与结果明文。默认实现为 Lambda WS
+  无服务器栈；自建单进程版为可选等价实现。
 - **client**：本地侧，由 `tether` CLI 与 `SKILL.md` 组成，供 harness 调用。
 - **能力清单（capabilities）**：agent 上线时上报的远端环境描述。
 - **会话（session）**：一次配对成功后 client 与 agent 之间的逻辑连接。
@@ -54,15 +60,44 @@
    （密钥、会话态），审计日志除外。
 5. THE 安装方式 SHALL 为：Unix 用 `curl … | sh`，Windows 用 `iwr … | iex`。
 
-### 需求 3：可插拔传输后端
+### 需求 3：可插拔传输后端与 Lambda WS 中转
 
-**用户故事**：作为维护者，我希望传输层可替换，既支持新的自建 relay，又兼容 SQS。
+**用户故事**：作为维护者，我希望中转是无服务器的、按量付费、无需我运维长连进程；同时
+传输层可替换，不把项目焊死在一家云上。
 
 #### 验收标准
 1. THE 代码 SHALL 定义统一的 `Transport` 抽象，命令/结果/心跳均经由它收发。
-2. THE 系统 SHALL 提供两个后端实现：`wss`（默认，自建 relay）与 `sqs`（兼容 qcs-bridge）。
-3. WHEN 未配置后端，THE 系统 SHALL 默认使用 `wss`。
-4. THE `sqs` 后端 SHALL 保持与 qcs-bridge 行为一致，便于从旧部署迁移。
+2. THE 默认中转 SHALL 为 Lambda WS 模式：API Gateway WebSocket API 提供 `wss://` 端点，
+   `$connect`/`$disconnect`/`$default` 路由各由 Lambda 处理，配对与会话映射持久化在
+   DynamoDB，向对端投递走 `PostToConnection`。
+3. THE agent 与 client（数据面）SHALL NOT 依赖任何 AWS 凭证、SDK 或签名即可连接中转；
+   两端只需一个 `wss://` URL。AWS 凭证 SHALL 仅由运营者在部署中转栈（控制面）时使用。
+4. THE `wss` 后端 SHALL 对"Lambda WS 中转"与"自建 `tether-relay`"保持同一线路协议，
+   两者对客户端等价、仅凭 URL 区分。
+5. WHEN 未配置后端，THE 系统 SHALL 默认使用 `wss`。
+6. THE `sqs` 后端 SHALL 降级为兼容项，仅保留给 qcs-bridge 既有部署；其数据面仍需 AWS
+   凭证，故不作为通用版推荐路径。
+7. THE 中转栈 SHALL 以单个 IaC 模板（SAM 或 CDK）一键部署与一键销毁，并输出 `wss://` URL。
+
+### 需求 3A：适配 API Gateway WebSocket 的硬限制
+
+**用户故事**：作为用户，我希望长输出、长会话不会因为中转的平台限制而失败或静默截断。
+
+> 依据 AWS 文档的 WebSocket API 配额：消息负载上限 128 KB、单帧上限 32 KB（超限连接以
+> 关闭码 1009 断开）、空闲连接超时 10 分钟、单连接最长 2 小时，且后两项不可调高。
+> 参见 [WebSocket API 配额](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html)
+> 与 [API Gateway 重要说明](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-known-issues.html)。
+
+#### 验收标准
+1. THE 线路协议 SHALL 定义应用层分片：单帧有效负载 SHALL ≤ 24 KB（为帧头与 base64 膨胀
+   留余量），一条逻辑消息按 `msg_id`+`seq`+`last` 分片，接收端重组。
+2. WHEN 一条逻辑消息的分片不全或超时未到齐，THE 接收端 SHALL 丢弃该消息并回报错误，
+   SHALL NOT 把残缺内容当作完整结果。
+3. THE 两端 SHALL 在空闲时以 ≤ 5 分钟间隔发送应用层心跳/ping，避免触发 10 分钟空闲断连。
+4. WHEN 连接因 2 小时上限或网络中断被关闭，THE 两端 SHALL 自动重连并凭会话票据恢复到
+   **同一会话**，期间未送达的结果 SHALL 在重连后补投；该过程对 harness 透明。
+5. THE 会话总时长 SHALL 不受单连接 2 小时上限约束，由 agent 的 TTL（需求 9.1）决定。
+6. THE 实现 SHALL NOT 依赖 API Gateway 的消息顺序保证，消息重组与配对以 `msg_id` 为准。
 
 ### 需求 4：能力探测与 shell 自选
 
@@ -134,6 +169,12 @@
    收发交互。
 6. THE agent SHALL 以当前用户权限运行，SHALL NOT 保存或代输 sudo/管理员密码；需要提权时
    由远端持有者以提权身份启动 agent。
+7. WHERE 中转为公网开放端点（Lambda WS 的 `$connect` 不挂 IAM 授权，URL 本身不是秘密），
+   THE relay SHALL 在应用层强制配对码鉴权：连接建立后限时（默认 10 秒）内未提交有效
+   配对码即断开，并按配对码与源 IP 双维度限流失败尝试。
+8. THE relay 侧持久化（DynamoDB）SHALL 只存路由与鉴权元数据（会话 id、连接 id、配对码
+   哈希、票据哈希、时间戳），SHALL NOT 存命令、结果明文或端到端会话密钥；所有条目
+   SHALL 带 DynamoDB TTL 以自动过期清理。
 
 ### 需求 9：生命周期与健康
 
