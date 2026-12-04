@@ -26,15 +26,11 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 		return proto.Result{}
 	}
 	// 3. single-concurrency gate (defense in depth; daemon serializes).
-	if !a.busy.CompareAndSwap(false, true) {
-		running, _ := a.runningID.Load().(string)
-		return a.reject(c, fmt.Sprintf("busy: command %s still running", running))
+	release, busyReason := a.acquireGate(c.ID)
+	if busyReason != "" {
+		return a.reject(c, busyReason)
 	}
-	defer func() {
-		a.runningID.Store("")
-		a.busy.Store(false)
-	}()
-	a.runningID.Store(c.ID)
+	defer release()
 
 	// 4. shell selection: explicit name must exist, no fallback.
 	name := c.Shell
@@ -101,6 +97,21 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 		res.ID, res.ExitCode, res.DurationMs, res.Truncated, res.TimedOut)
 	a.touchIdle()
 	return res
+}
+
+// acquireGate is the shared single-concurrency gate for exec/input/screen.
+// A non-empty reason means the gate is held; release must only be called when
+// the reason is empty.
+func (a *Agent) acquireGate(id string) (release func(), reason string) {
+	if !a.busy.CompareAndSwap(false, true) {
+		running, _ := a.runningID.Load().(string)
+		return nil, fmt.Sprintf("busy: command %s still running", running)
+	}
+	a.runningID.Store(id)
+	return func() {
+		a.runningID.Store("")
+		a.busy.Store(false)
+	}, ""
 }
 
 func (a *Agent) writeFullOutput(id, stdout, stderr string) (string, error) {

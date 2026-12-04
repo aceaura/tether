@@ -8,6 +8,7 @@ import (
 	"github.com/aceaura/tether/internal/agentcore"
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
+	"github.com/aceaura/tether/internal/guimode"
 	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/term"
 	"github.com/aceaura/tether/internal/version"
@@ -53,8 +54,14 @@ func run(ctx context.Context, fl agentFlags) error {
 	if err != nil {
 		return err
 	}
+	sessMode := fl.mode
+	if sessMode == "auto" {
+		sessMode = guimode.Detect()
+	}
+	term.Println("mode:", sessMode)
 	c := caps.Probe(ctx, caps.Options{
 		Policy:       fl.policy,
+		Mode:         sessMode,
 		AgentVersion: version.Version,
 		TTLLeftSec:   int64(fl.ttl.Seconds()),
 	})

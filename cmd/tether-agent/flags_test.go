@@ -12,8 +12,20 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.policy != "auto" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
+	if got.policy != "auto" || got.mode != "auto" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
 		t.Fatalf("defaults wrong: %+v", got)
+	}
+}
+
+func TestParseFlagsMode(t *testing.T) {
+	f := config.File{"TETHER_RELAY_URL": "wss://cfg.example.com/ws", "TETHER_MODE": "shell"}
+	got, err := parseFlags(nil, f)
+	if err != nil || got.mode != "shell" {
+		t.Fatalf("TETHER_MODE fallback: %+v %v", got, err)
+	}
+	got, err = parseFlags([]string{"-mode", "gui"}, f)
+	if err != nil || got.mode != "gui" {
+		t.Fatalf("-mode override: %+v %v", got, err)
 	}
 }
 
@@ -49,6 +61,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		{"-relay", "wss://x.example.com/ws", "positional"},
 		{"-relay", "wss://x.example.com/ws", "-ttl", "0"},
 		{"-relay", "http://x.example.com"},
+		{"-relay", "wss://x.example.com/ws", "-mode", "yolo"},
 	}
 	for _, args := range cases {
 		if _, err := parseFlags(args, config.File{}); err == nil {

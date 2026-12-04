@@ -76,7 +76,7 @@ sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.
 | 二进制 / 栈 | 运行位置 | 说明 |
 |---|---|---|
 | `tether-agent` | 远端临时进程 | 配对、能力探测、多 shell 执行、策略、心跳、审计 |
-| `tether` | 本地（harness 调用） | CLI：`connect` / `ls` / `info` / `status` / `exec` / `hold` / `release` / `disconnect` / `doctor` / `daemon-stop` |
+| `tether` | 本地（harness 调用） | CLI：`connect` / `ls` / `info` / `status` / `exec` / `input` / `screen` / `hold` / `release` / `disconnect` / `doctor` / `daemon-stop` |
 | `tetherd` | 本地守护进程 | 会话池持有者，CLI 按需自动拉起，空闲自退 |
 | `relay-lambda/` | 运营者 AWS 账号 | 默认中转：WS API + 3 个 Lambda + DynamoDB，一键 SAM 部署/销毁 |
 | `tether-relay` | 公网或内网（可选） | 自建单进程中继，与 Lambda 栈同一线路协议 |
@@ -103,8 +103,18 @@ tether connect ABCD-EFGH --name lab
 tether ls --json
 tether info --shells --target lab
 tether exec --target lab -- "echo hello"
+tether input --target lab -- key:ctrl+a text:hello   # 键鼠注入（事件语法见 SKILL §22）
+tether screen --target lab --o shot.png              # 单张截屏，sha256 校验+原子写
 tether disconnect --target lab
 ```
+
+键鼠与截屏的平台支持：Windows 原生 API；macOS 需辅助功能/屏幕录制授权；Linux 仅 X11
+（xdotool + scrot 等候选工具），Wayland 不支持。远端 `readonly` 策略拒注入、允截屏。
+
+会话分 **gui / shell 两种模式**：agent `-mode auto|gui|shell`（默认 auto 自动探测图形
+会话），配对后 `connect`/`info` 输出 `mode`。gui 模式键鼠+截屏+exec 全量可用；shell 模式
+（服务/无头 SSH/无 DISPLAY）仅 exec，input/screen 以 `shell_mode` 原因预检拒绝。截屏在
+远端按「长边 ≤1568px + ≤256KiB」两级 PNG 无损降采样，文字锐利、体积适配视觉模型。
 
 ## 安装选项
 

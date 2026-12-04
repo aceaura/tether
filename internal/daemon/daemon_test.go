@@ -63,6 +63,15 @@ func sleepCmd() string {
 // core once the client pairs. It returns the pair code.
 func startAgent(t *testing.T, r *stub.Relay) string {
 	t.Helper()
+	code, _ := startAgentOpt(t, r, nil)
+	return code
+}
+
+// startAgentOpt is startAgent with an Options hook so ops tests can inject
+// fake hid/screencap backends and capability fields. The returned stop func
+// shuts the agent down early (sending BYE) and waits for it to exit.
+func startAgentOpt(t *testing.T, r *stub.Relay, opt func(*agentcore.Options)) (string, func()) {
+	t.Helper()
 	code, err := crypto.NewPairCode()
 	if err != nil {
 		t.Fatal(err)
@@ -77,10 +86,14 @@ func startAgent(t *testing.T, r *stub.Relay) string {
 		}
 		audit, _ := agentcore.NewAudit(filepath.Join(config.Home(), "agent-audit.log"))
 		pol, _ := policy.New(policy.ModeAuto, io.Discard, nil)
-		a, err := agentcore.New(agentcore.Options{
+		ao := agentcore.Options{
 			Transport: conn, Policy: pol, Caps: testCaps(), Audit: audit,
 			Secret: info.Session.HMACSecret(), TTL: time.Hour, Idle: time.Hour, HeartbeatInterval: time.Hour,
-		})
+		}
+		if opt != nil {
+			opt(&ao)
+		}
+		a, err := agentcore.New(ao)
 		if err != nil {
 			return
 		}
@@ -103,7 +116,13 @@ func startAgent(t *testing.T, r *stub.Relay) string {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	return code
+	return code, func() {
+		cancel()
+		select {
+		case <-agentDone:
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // startDaemon runs Run in-process and returns a ready RPC client.

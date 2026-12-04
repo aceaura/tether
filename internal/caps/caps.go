@@ -12,6 +12,10 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/aceaura/tether/internal/guimode"
+	"github.com/aceaura/tether/internal/hid"
+	"github.com/aceaura/tether/internal/screencap"
 )
 
 // Probe budget constants (requirement 4.5): the whole probe must finish
@@ -25,24 +29,34 @@ const (
 
 // Capabilities is the manifest uploaded on agent handshake (design §5.1).
 type Capabilities struct {
-	OS               string   `json:"os"`   // runtime.GOOS
-	Arch             string   `json:"arch"` // runtime.GOARCH
-	OSVersion        string   `json:"os_version"`
-	User             string   `json:"user"`
-	Hostname         string   `json:"hostname"`
-	Elevated         bool     `json:"elevated"`
-	Shells           []Shell  `json:"shells"`
-	ShellDefault     string   `json:"shell_default"`     // requirement 4A.9
-	ShellRecommended string   `json:"shell_recommended"` // requirement 4A.9
-	Tools            []Tool   `json:"tools"`
-	Codepage         int      `json:"codepage,omitempty"` // Windows only
-	Cwd              string   `json:"cwd"`
-	HomeDir          string   `json:"home_dir"`
-	PathSep          string   `json:"path_sep"`
-	Policy           string   `json:"policy"`
-	TTLLeftS         int64    `json:"ttl_left_sec"`
-	AgentVersion     string   `json:"agent_version"`
-	ProbeWarnings    []string `json:"probe_warnings,omitempty"`
+	OS               string        `json:"os"`   // runtime.GOOS
+	Arch             string        `json:"arch"` // runtime.GOARCH
+	OSVersion        string        `json:"os_version"`
+	User             string        `json:"user"`
+	Hostname         string        `json:"hostname"`
+	Elevated         bool          `json:"elevated"`
+	Shells           []Shell       `json:"shells"`
+	ShellDefault     string        `json:"shell_default"`     // requirement 4A.9
+	ShellRecommended string        `json:"shell_recommended"` // requirement 4A.9
+	Tools            []Tool        `json:"tools"`
+	Codepage         int           `json:"codepage,omitempty"` // Windows only
+	Cwd              string        `json:"cwd"`
+	HomeDir          string        `json:"home_dir"`
+	PathSep          string        `json:"path_sep"`
+	Policy           string        `json:"policy"`
+	Mode             string        `json:"mode"` // gui | shell
+	TTLLeftS         int64         `json:"ttl_left_sec"`
+	AgentVersion     string        `json:"agent_version"`
+	ProbeWarnings    []string      `json:"probe_warnings,omitempty"`
+	Input            hid.Support   `json:"input"`
+	Screen           ScreenSupport `json:"screen"`
+}
+
+// ScreenSupport is the screen-capture capability plus the monitor layout in
+// DPI-aware absolute pixels (requirement 3.1).
+type ScreenSupport struct {
+	hid.Support
+	Monitors []screencap.Monitor `json:"monitors,omitempty"`
 }
 
 // Family is the dialect family of a shell (requirement 4A.3). fish, csh and
@@ -96,6 +110,10 @@ type Options struct {
 	AgentVersion string // reported as-is in Capabilities.AgentVersion
 	TTLLeftSec   int64  // reported as-is in Capabilities.TTLLeftS
 
+	// Mode is guimode.GUI or guimode.Shell; empty means gui. In shell mode
+	// the ops probe is skipped and Input/Screen report reason "shell_mode".
+	Mode string
+
 	// TotalBudget overrides ProbeTotalBudget when > 0.
 	TotalBudget time.Duration
 	// ItemTimeout overrides ProbeItemTimeout when > 0.
@@ -108,6 +126,11 @@ type Options struct {
 	// When nil, exec.CommandContext is used. Injected implementations may
 	// ignore ctx; Probe enforces the item timeout regardless.
 	RunCommand func(ctx context.Context, path string, args []string) (string, error)
+
+	// HID and Cap override the ops backends probed for Input/Screen; nil
+	// uses hid.Default()/screencap.Default(). Tests inject fakes here.
+	HID hid.Backend
+	Cap screencap.Backend
 }
 
 // ShellByName looks up a shell by its unique manifest name; used by exec to
@@ -141,6 +164,10 @@ func Probe(ctx context.Context, opt Options) Capabilities {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
+	mode := opt.Mode
+	if mode == "" {
+		mode = guimode.GUI
+	}
 	c := Capabilities{
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
@@ -149,6 +176,7 @@ func Probe(ctx context.Context, opt Options) Capabilities {
 		Codepage:     consoleCodepage(),
 		PathSep:      string(os.PathSeparator),
 		Policy:       opt.Policy,
+		Mode:         mode,
 		TTLLeftS:     opt.TTLLeftSec,
 		AgentVersion: opt.AgentVersion,
 	}
@@ -182,6 +210,21 @@ func Probe(ctx context.Context, opt Options) Capabilities {
 		defer wg.Done()
 		c.OSVersion = osVersion(ctx)
 	}()
+	if mode == guimode.Shell {
+		c.Input = hid.Support{Reason: "shell_mode"}
+		c.Screen = ScreenSupport{Support: hid.Support{Reason: "shell_mode"}}
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in, sc, w := p.probeOps(ctx, opt.HID, opt.Cap)
+			c.Input = in
+			c.Screen = sc
+			mu.Lock()
+			warns = append(warns, w...)
+			mu.Unlock()
+		}()
+	}
 	wg.Wait()
 
 	markDefault(c.Shells)

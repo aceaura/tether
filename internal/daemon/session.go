@@ -46,15 +46,17 @@ type Session struct {
 	capsOnce   sync.Once
 	createdAt  time.Time
 
-	mu       sync.Mutex
-	caps     caps.Capabilities
-	lastHB   time.Time
-	uptimeS  int64
-	ttlLeftS int64
-	closed   bool
-	closeWhy string
-	hold     *Hold // exclusive harness lock (design §9.7); guarded by mu
-	waiters  map[string]chan proto.Result
+	mu            sync.Mutex
+	caps          caps.Capabilities
+	lastHB        time.Time
+	uptimeS       int64
+	ttlLeftS      int64
+	closed        bool
+	closeWhy      string
+	hold          *Hold // exclusive harness lock (design §9.7); guarded by mu
+	waiters       map[string]chan proto.Result
+	waitersInput  map[string]chan proto.InputResult
+	waitersScreen map[string]chan proto.ScreenResult
 }
 
 // Connect pairs with the agent over the relay, fetches the capabilities
@@ -78,17 +80,19 @@ func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
 	}
 	rctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
-		tr:         conn,
-		sid:        info.Sid,
-		secret:     info.Session.HMACSecret(),
-		name:       opt.Name,
-		queue:      NewQueue(MaxQueueDepth),
-		recvCtx:    rctx,
-		recvCancel: cancel,
-		done:       make(chan struct{}),
-		capsReady:  make(chan struct{}),
-		createdAt:  time.Now(),
-		waiters:    make(map[string]chan proto.Result),
+		tr:            conn,
+		sid:           info.Sid,
+		secret:        info.Session.HMACSecret(),
+		name:          opt.Name,
+		queue:         NewQueue(MaxQueueDepth),
+		recvCtx:       rctx,
+		recvCancel:    cancel,
+		done:          make(chan struct{}),
+		capsReady:     make(chan struct{}),
+		createdAt:     time.Now(),
+		waiters:       make(map[string]chan proto.Result),
+		waitersInput:  make(map[string]chan proto.InputResult),
+		waitersScreen: make(map[string]chan proto.ScreenResult),
 	}
 	go s.recvLoop()
 
@@ -208,6 +212,107 @@ func (s *Session) Exec(ctx context.Context, c proto.Command, noWait bool) (proto
 	}
 }
 
+// Input mirrors Exec for an input event batch: op-timeout clamp, hold gate,
+// FIFO queue, sign, send, wait for the correlated input_result.
+func (s *Session) Input(ctx context.Context, c proto.Input) (proto.InputResult, error) {
+	c.Timeout = opTimeoutClamp(c.Timeout)
+	c.ID = proto.NewID()
+	c.TS = time.Now().Unix()
+	proto.SignInput(s.secret, &c)
+
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second+ResultWaitBuffer)
+	defer cancel()
+	if err := s.checkHold(c.Client); err != nil {
+		return proto.InputResult{}, err
+	}
+	release, err := s.queue.Acquire(waitCtx, false)
+	if err != nil {
+		return proto.InputResult{}, err
+	}
+	defer release()
+
+	ch := make(chan proto.InputResult, 1)
+	s.mu.Lock()
+	s.waitersInput[c.ID] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.waitersInput, c.ID)
+		s.mu.Unlock()
+	}()
+
+	body, err := json.Marshal(c)
+	if err != nil {
+		return proto.InputResult{}, err
+	}
+	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindInput, Body: body}); err != nil {
+		return proto.InputResult{}, err
+	}
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-s.done:
+		return proto.InputResult{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
+	case <-waitCtx.Done():
+		return proto.InputResult{}, fmt.Errorf("timed out waiting for result of input %s (agent offline? run status)", c.ID)
+	}
+}
+
+// Screen mirrors Exec for a single monitor capture.
+func (s *Session) Screen(ctx context.Context, c proto.Screen) (proto.ScreenResult, error) {
+	c.Timeout = opTimeoutClamp(c.Timeout)
+	c.ID = proto.NewID()
+	c.TS = time.Now().Unix()
+	proto.SignScreen(s.secret, &c)
+
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second+ResultWaitBuffer)
+	defer cancel()
+	if err := s.checkHold(c.Client); err != nil {
+		return proto.ScreenResult{}, err
+	}
+	release, err := s.queue.Acquire(waitCtx, false)
+	if err != nil {
+		return proto.ScreenResult{}, err
+	}
+	defer release()
+
+	ch := make(chan proto.ScreenResult, 1)
+	s.mu.Lock()
+	s.waitersScreen[c.ID] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.waitersScreen, c.ID)
+		s.mu.Unlock()
+	}()
+
+	body, err := json.Marshal(c)
+	if err != nil {
+		return proto.ScreenResult{}, err
+	}
+	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindScreen, Body: body}); err != nil {
+		return proto.ScreenResult{}, err
+	}
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-s.done:
+		return proto.ScreenResult{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
+	case <-waitCtx.Done():
+		return proto.ScreenResult{}, fmt.Errorf("timed out waiting for result of screen %s (agent offline? run status)", c.ID)
+	}
+}
+
+func opTimeoutClamp(t int) int {
+	if t <= 0 {
+		return proto.DefaultOpTimeout
+	}
+	if t > proto.MaxOpTimeout {
+		return proto.MaxOpTimeout
+	}
+	return t
+}
+
 // recvLoop dispatches inbound messages: results wake the matching waiter,
 // heartbeats refresh freshness, ctrl caps fills the manifest and bye marks the
 // session closed (design §9.5).
@@ -227,6 +332,34 @@ func (s *Session) recvLoop() {
 			}
 			s.mu.Lock()
 			ch := s.waiters[r.ID]
+			s.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- r:
+				default:
+				}
+			}
+		case transport.KindInputRes:
+			var r proto.InputResult
+			if json.Unmarshal(e.Body, &r) != nil || !proto.VerifyInputResult(s.secret, r) {
+				continue
+			}
+			s.mu.Lock()
+			ch := s.waitersInput[r.ID]
+			s.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- r:
+				default:
+				}
+			}
+		case transport.KindScreenRes:
+			var r proto.ScreenResult
+			if json.Unmarshal(e.Body, &r) != nil || !proto.VerifyScreenResult(s.secret, r) {
+				continue
+			}
+			s.mu.Lock()
+			ch := s.waitersScreen[r.ID]
 			s.mu.Unlock()
 			if ch != nil {
 				select {
@@ -304,6 +437,7 @@ func (s *Session) Status() SessionInfo {
 		OS:               s.caps.OS,
 		Arch:             s.caps.Arch,
 		Policy:           s.caps.Policy,
+		Mode:             s.caps.Mode,
 		State:            state,
 		ShellDefault:     s.caps.ShellDefault,
 		ShellRecommended: s.caps.ShellRecommended,

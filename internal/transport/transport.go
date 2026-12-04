@@ -14,6 +14,11 @@ const (
 	KindRes  Kind = "res"
 	KindHB   Kind = "hb"
 	KindCtrl Kind = "ctrl"
+
+	KindInput     Kind = "input"
+	KindScreen    Kind = "screen"
+	KindInputRes  Kind = "input_result"
+	KindScreenRes Kind = "screen_result"
 )
 
 // Envelope is the minimal unit inside the encryption boundary; Kind decides

@@ -87,6 +87,7 @@ func FormatCaps(c caps.Capabilities) string {
 	fmt.Fprintf(&sb, "os:        %s/%s (%s)\n", c.OS, c.Arch, c.OSVersion)
 	fmt.Fprintf(&sb, "user:      %s@%s (elevated=%t)\n", c.User, c.Hostname, c.Elevated)
 	fmt.Fprintf(&sb, "policy:    %s\n", c.Policy)
+	fmt.Fprintf(&sb, "mode:      %s\n", c.Mode)
 	fmt.Fprintf(&sb, "cwd:       %s\n", c.Cwd)
 	fmt.Fprintf(&sb, "home:      %s\n", c.HomeDir)
 	fmt.Fprintf(&sb, "ttl_left:  %ds\n", c.TTLLeftS)

@@ -51,9 +51,10 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return e.Code + ": " + e.Message }
 
-// maxRPCLine bounds a single request/response line. Results can carry up to
-// proto.MaxOutputBytes of output plus JSON escaping overhead.
-const maxRPCLine = 4 * proto.MaxOutputBytes
+// maxRPCLine bounds a single request/response line. screen_result carries up
+// to base64(proto.MaxScreenBytes) ≈ 341 KiB plus JSON overhead; the limit stays
+// at the wire ciphertext budget (8 MiB), not the exec output budget.
+const maxRPCLine = 8 << 20
 
 // rpcErrorFor maps a Go error to an RPCError with the right code.
 func rpcErrorFor(err error) *RPCError {
@@ -152,6 +153,50 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 		}
 		c := proto.Command{Cmd: p.Cmd, Shell: p.Shell, Cwd: p.Cwd, Client: p.Client, Timeout: p.Timeout}
 		res, err := s.Exec(ctx, c, p.NoWait)
+		if err != nil {
+			return errResponse(r.ID, err)
+		}
+		return okResponse(r.ID, res)
+
+	case "input":
+		var p struct {
+			Target  string          `json:"target"`
+			Events  json.RawMessage `json:"events"`
+			Client  string          `json:"client,omitempty"`
+			Timeout int             `json:"timeout,omitempty"`
+		}
+		if err := json.Unmarshal(r.Params, &p); err != nil {
+			return errResponse(r.ID, err)
+		}
+		s, err := d.pool.Resolve(p.Target)
+		if err != nil {
+			return errResponse(r.ID, err)
+		}
+		var ev []proto.InputEvent
+		if err := json.Unmarshal(p.Events, &ev); err != nil {
+			return errResponse(r.ID, &RPCError{Code: CodeInternal, Message: "bad events: " + err.Error()})
+		}
+		res, err := s.Input(ctx, proto.Input{Events: ev, Client: p.Client, Timeout: p.Timeout})
+		if err != nil {
+			return errResponse(r.ID, err)
+		}
+		return okResponse(r.ID, res)
+
+	case "screen":
+		var p struct {
+			Target  string `json:"target"`
+			Monitor int    `json:"monitor"`
+			Client  string `json:"client,omitempty"`
+			Timeout int    `json:"timeout,omitempty"`
+		}
+		if err := json.Unmarshal(r.Params, &p); err != nil {
+			return errResponse(r.ID, err)
+		}
+		s, err := d.pool.Resolve(p.Target)
+		if err != nil {
+			return errResponse(r.ID, err)
+		}
+		res, err := s.Screen(ctx, proto.Screen{Monitor: p.Monitor, Client: p.Client, Timeout: p.Timeout})
 		if err != nil {
 			return errResponse(r.ID, err)
 		}

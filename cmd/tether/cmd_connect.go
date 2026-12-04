@@ -45,7 +45,7 @@ func runConnect(ctx context.Context, args []string) int {
 		return exitCodeForError(err)
 	}
 	fmt.Printf("connected: %s (sid %s)\n", info.Name, info.SID)
-	fmt.Printf("  os/arch: %s/%s  policy: %s  state: %s\n", info.OS, info.Arch, info.Policy, info.State)
+	fmt.Printf("  os/arch: %s/%s  policy: %s  mode: %s  state: %s\n", info.OS, info.Arch, info.Policy, info.Mode, info.State)
 	if info.ShellRecommended != "" {
 		fmt.Printf("  recommended shell: %s (default %s)\n", info.ShellRecommended, info.ShellDefault)
 	}

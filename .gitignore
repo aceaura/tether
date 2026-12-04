@@ -8,3 +8,6 @@
 .tether/
 *.log
 tether-secret
+
+# local planning artifacts
+.kiro/

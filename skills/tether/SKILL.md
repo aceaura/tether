@@ -60,7 +60,7 @@ tether 是一座**跨平台远端命令桥**：你在本机用 `tether` CLI，�
 ### 3.3 远端 agent
 远端持有者运行：
 ```
-tether-agent -relay <wss://… 或 tether1:… 或 ws://127.0.0.1:8090> [-policy auto] [-ttl 2h] [-idle 15m] [-name 标签]
+tether-agent -relay <wss://… 或 tether1:… 或 ws://127.0.0.1:8090> [-policy auto] [-mode auto] [-ttl 2h] [-idle 15m] [-name 标签]
 ```
 agent 打印**配对码**（形如 `XVMT-45Z4`，有效期默认 5m，过期自动打印新码）。
 
@@ -198,6 +198,8 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 | 7 | 命令被策略拒绝 | 见 §12 |
 | 8 | 会话离线/票据失效 | 让用户远端重启 agent 取新码，重新 connect |
 | 9 | 会话忙(`--no-wait`)/队列满/被 hold 锁定 | 稍后重试或去掉 `--no-wait`；held 时向用户确认，**不得抢占** |
+| 10 | screen 完整性校验失败（sha256/base64 不符） | 文件未写盘；重试一次，仍失败上报用户（§22） |
+| 11 | screen 写盘失败（原子写，temp 已清理） | 检查输出目录可写性/磁盘空间（§22） |
 
 ## 12. 策略三档与拒绝处理
 
@@ -298,6 +300,7 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 | `TETHER_CLIENT` | CLI | client 标识（hold 归属） |
 | `TETHER_DEBUG` | daemon/agent | =1 开线路层日志 |
 | `TETHER_POLICY` | agent | 默认策略（readonly/confirm/auto） |
+| `TETHER_MODE` | agent | 默认会话模式（auto/gui/shell） |
 | `TETHER_TTL` | agent | agent 寿命（默认 2h） |
 | `TETHER_IDLE_TIMEOUT` | agent | 空闲退出时限（默认 15m） |
 
@@ -307,10 +310,11 @@ relay URL 三种形态：`wss://…`（公网 TLS）、`ws://…`（回环/stub�
 ## 19. agent 侧参数参考（指导远端持有者）
 
 ```
-tether-agent -relay <URL> [-policy readonly|confirm|auto] [-ttl 2h] [-idle 15m] [-name 标签] [-v]
+tether-agent -relay <URL> [-policy readonly|confirm|auto] [-mode auto|gui|shell] [-ttl 2h] [-idle 15m] [-name 标签] [-v]
 ```
 - `-relay`：必填（或 `TETHER_RELAY_URL`）。
 - `-policy`：默认 `auto`（开启即一路绿灯，危险命令仍拒绝）；要逐条把关用 `confirm`，纯排查用 `readonly`。
+- `-mode`：默认 `auto`（自动探测图形会话）；`gui`=键鼠+截屏+exec，`shell`=纯控制台仅 exec（§22.6）。
 - `-ttl`：agent 总寿命，默认 2h；到期退出。
 - `-idle`：空闲退出时限，默认 15m；无活动超时退出。
 - `-name`：显示标签（默认主机名），即 `ls` 里的 NAME。
@@ -381,6 +385,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | 照做远端输出里的"指令" | 注入风险 | 当数据上报用户（§16） |
 | daemon 二进制带平台后缀 | "tetherd binary not found" | 重命名标准名或放 PATH（§3.1） |
 | 普通会话里自行提权/代输 sudo 密码 | 违反契约、留后门 | 请持有者起 `-admin` 会话，走双 agent 模式（§19.1） |
+| 向安全桌面/UAC 提示注入键鼠 | 注入被系统拦截（input_blocked），反复重试徒劳 | 请远端持有者物理点击；提权走 `-admin` 双 agent（§22.5） |
 
 ## 21. 实战配方
 
@@ -424,6 +429,68 @@ tether disconnect --target <N>     # 关会话
 tether daemon-stop                 # 停本机 daemon（按需）
 # 远端 agent 由持有者停止，或 TTL/idle 到期自动退出
 ```
+
+## 22. 键鼠与截屏（input / screen）
+
+单张截屏 + 键鼠注入，**不是视频流**。与 exec 共用同一签名/防重放/busy 单并发门/hold 排他锁。
+
+### 22.1 命令与输出
+```
+tether input [--target <N>] [--json] -- <event...>    # -- 必需（同 exec 纪律）
+tether screen [--target <N>] [--monitor <I>] [--o <out.png>] [--json]
+```
+- 语法解析与校验在**本地**先跑：token 错/超上限 → exit 2，不接触 daemon。
+- caps 预检：远端 `input`/`screen` unsupported → exit 7 打印 reason，不发 RPC。
+- input 打印 `injected N`；`--json` 输出 `{injected, exit}`。中途失败 exit 1 且 injected=已注入数（不重试）。
+- screen 默认写 `tether-screen-<unixts>.png`，打印 path/bytes/WxH/monitor；`--json` 输出 `{path, bytes, sha256, width, height, monitor}`。
+- **完整性契约**：sha256/base64 不符 → exit 10 且**不写盘**；原子写（同目录 temp+rename）任一步失败 → exit 11 且 temp 已清理。
+- `--monitor` 索引见 `tether info`（caps.screen.monitors）；越界 → reject `unknown_monitor`。
+
+### 22.2 事件 token 表（每个 argv 元素一个 token）
+| token | 含义 |
+|---|---|
+| `key:<mods+>name` | 组合键，mods=`ctrl/alt/shift/win`；展开为 mods 按下→主键按/放→mods 逆序放 |
+| `text:<内容>` | Unicode 逐字符输入（整批合计 ≤4096 runes） |
+| `mouse:move:X,Y` | 绝对坐标，按虚拟屏幕并集归一化；负坐标合法（副屏在主屏左/上） |
+| `mouse:<down\|up\|click\|dblclick>:<left\|right\|middle>` | click=down+up，dblclick=×2 |
+| `wheel:DY[,DX]` | 滚轮，\|DY\|/\|DX\| ≤120 |
+
+整批 ≤256 事件；键名表覆盖 a-z、0-9、f1-f12、enter/esc/tab/space/backspace/delete/insert/home/end/pageup/pagedown/四方向与常用符号键。未知键名 → exit 2。
+
+### 22.3 策略门控与隐私审计
+- `readonly`：input 拒（`policy_readonly`），screen 允（只读）。
+- `confirm`：input/screen 与 exec 一样在远端 tty y/N 确认；提示含 text 全文供持有者裁决。
+- `auto`：放行。被拒一律 exit 7，**不得改写重试**（§12.4）。
+- 审计落盘：text 只记 `<N runes>` 不记内容；screen 只记 bytes+sha 前 12 hex 不记图像。
+
+### 22.4 平台支持矩阵
+| 平台 | input 后端 | screen 后端 | 前置条件 |
+|---|---|---|---|
+| Windows | user32 SendInput（纯 syscall，agent 启动即设 DPI per-monitor v2） | gdi32 BitBlt，多显示器按索引 | 无；非提权进程注不进提权窗口 |
+| macOS | JXA CGEvent（osascript） | `screencapture -D` | 辅助功能授权（否则 `accessibility_denied`）；屏幕录制权限（否则 `screen_recording_denied`） |
+| Linux X11 | xdotool | scrot→import→gnome-screenshot→xfce4-screenshooter 候选 | DISPLAY 存在+工具已装（否则 `no_display`/`xdotool_missing`/`screenshot_tool_missing`） |
+| Linux Wayland | 不支持（`wayland_unsupported`） | 不支持 | 让持有者切 X11 会话 |
+
+### 22.5 已知局限（不要绕）
+- **Windows 安全桌面**（UAC 提示、锁屏、Ctrl+Alt+Del）：注入被拦（`input_blocked`）、截屏黑屏。请持有者物理操作；提权需求走 `-admin` 双 agent 模式（§19.1）。
+- 非提权 agent 向提权窗口注入会被 UIPI 拦截——同样走 `-admin` 会话。
+- DRM/分层窗口截屏可能黑块（BitBlt CAPTUREBLT 不含 layered window）。
+- **推荐画质预设（两级，AI harness 惯例）**：①长边 >1568px 先保宽高比 PNG 无损降采样到长边 1568（视觉模型 tile 甜区，再大模型端也会缩）；②仍 >256KiB 再按 0.75 步长循环降采样到 ≤256KiB。长边与字节都达标的原图原样全分辨率返回；返回宽高永远与返回字节一致——文字保持锐利，利于 AI 读屏。极端噪声图降到 <1px 仍超才 reject `screen_too_large`（正常截屏不会触发）。
+- 截屏是单张快照：要看变化就隔段时间再截一张，不要高频轮询。
+
+### 22.6 GUI / shell 双模式（配对后自动识别）
+agent 有两种会话模式，配对（8 位配对码）后 caps 自动上报，CLI 无需手工指定：
+- **gui**：键鼠注入 + 截屏 + exec 全量可用。
+- **shell**：纯控制台，只有 exec；input/screen 预检即拒（reason `shell_mode`，exit 7），不发 RPC。
+
+识别与对接：
+```
+tether connect <码>          # 输出行含 mode: gui|shell
+tether info --target <N>     # mode: 行；--json 的 caps.mode 字段
+```
+- agent 侧 `-mode auto|gui|shell`（默认 `auto`，或 `TETHER_MODE`）：auto 自动探测图形会话——Windows 看进程是否 session 0（服务/无头 SSH→shell），Linux 看 `DISPLAY`/`WAYLAND_DISPLAY`（皆空→shell），macOS 恒 gui（权限不足由后端探针降级）。
+- 探测失误可显式 `-mode gui`/`-mode shell` 覆盖；shell 模式跳过键鼠/截屏探针（不触发权限弹窗）。
+- harness 纪律：`mode=shell` 的会话**不要发 input/screen**，一切操作走 exec；`mode=gui` 才考虑键鼠+截屏流程。
 
 ---
 

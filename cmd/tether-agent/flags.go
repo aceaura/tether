@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"github.com/aceaura/tether/internal/config"
+	"github.com/aceaura/tether/internal/guimode"
 	"github.com/aceaura/tether/internal/policy"
 )
 
 type agentFlags struct {
 	relay   string
 	policy  string
+	mode    string
 	ttl     time.Duration
 	idle    time.Duration
 	name    string
@@ -23,6 +25,7 @@ func parseFlags(args []string, f config.File) (agentFlags, error) {
 	var out agentFlags
 	fs.StringVar(&out.relay, "relay", f.Get("TETHER_RELAY_URL"), "relay endpoint: wss:// URL or tether1:<region>:<apiId> token")
 	fs.StringVar(&out.policy, "policy", f.GetOr("auto", "TETHER_POLICY"), "execution policy: readonly | confirm | auto")
+	fs.StringVar(&out.mode, "mode", f.GetOr("auto", "TETHER_MODE"), "session mode: auto | gui | shell (auto detects a graphical session)")
 	fs.DurationVar(&out.ttl, "ttl", durationOr(f.GetOr("2h", "TETHER_TTL"), 2*time.Hour), "agent lifetime")
 	fs.DurationVar(&out.idle, "idle", durationOr(f.GetOr("15m", "TETHER_IDLE_TIMEOUT"), 15*time.Minute), "exit after this much inactivity")
 	fs.StringVar(&out.name, "name", "", "display label for this host (default: hostname)")
@@ -44,6 +47,9 @@ func parseFlags(args []string, f config.File) (agentFlags, error) {
 	}
 	if _, err := policy.ParseMode(out.policy); err != nil {
 		return out, err
+	}
+	if out.mode != "auto" && !guimode.Valid(out.mode) {
+		return out, fmt.Errorf("invalid -mode %q (want auto, gui or shell)", out.mode)
 	}
 	if out.ttl <= 0 || out.idle <= 0 {
 		return out, fmt.Errorf("-ttl and -idle must be positive")

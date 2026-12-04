@@ -21,7 +21,12 @@ type confirmPolicy struct {
 func (p *confirmPolicy) Mode() Mode { return ModeConfirm }
 
 func (p *confirmPolicy) Check(ctx context.Context, c proto.Command) Decision {
-	prompt := fmt.Sprintf("[tether] client=%s cmd=%s\nallow? [y/N] ", c.Client, c.Cmd)
+	return p.ask(ctx, fmt.Sprintf("client=%s cmd=%s", c.Client, c.Cmd))
+}
+
+// ask prints summary on the tty and waits for y/n; shared by Check and CheckOp.
+func (p *confirmPolicy) ask(ctx context.Context, summary string) Decision {
+	prompt := fmt.Sprintf("[tether] %s\nallow? [y/N] ", summary)
 	if _, err := p.tty.Write([]byte(prompt)); err != nil {
 		return Decision{Allow: false, Reason: fmt.Sprintf("cannot write confirm prompt to tty: %v", err)}
 	}

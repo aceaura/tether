@@ -11,6 +11,9 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/aceaura/tether/internal/hid"
+	"github.com/aceaura/tether/internal/screencap"
 )
 
 // versionLineMax is the truncation limit for raw version lines (design §5.1).
@@ -200,6 +203,46 @@ func (p *prober) probeTools(ctx context.Context) ([]Tool, []string) {
 	}
 	wg.Wait()
 	return out, warns
+}
+
+// probeOps probes the input/screen backends under the item budget. A backend
+// that hangs degrades to supported=false + probe_timeout warning, never an
+// abort (same discipline as ProbeWarnings, requirement 3.4).
+func (p *prober) probeOps(ctx context.Context, hidB hid.Backend, capB screencap.Backend) (hid.Support, ScreenSupport, []string) {
+	if hidB == nil {
+		hidB = hid.Default()
+	}
+	if capB == nil {
+		capB = screencap.Default()
+	}
+	var warns []string
+	ictx, icancel := context.WithTimeout(ctx, p.item)
+	inCh := make(chan hid.Support, 1)
+	go func() { inCh <- hidB.Probe() }()
+	var in hid.Support
+	select {
+	case in = <-inCh:
+	case <-ictx.Done():
+		in = hid.Support{Supported: false, Reason: "probe_timeout"}
+		warns = append(warns, fmt.Sprintf("input probe timed out after %s", p.item))
+	}
+	icancel()
+
+	sctx, scancel := context.WithTimeout(ctx, p.item)
+	scCh := make(chan ScreenSupport, 1)
+	go func() {
+		sup, mons := capB.Probe()
+		scCh <- ScreenSupport{Support: sup, Monitors: mons}
+	}()
+	var sc ScreenSupport
+	select {
+	case sc = <-scCh:
+	case <-sctx.Done():
+		sc = ScreenSupport{Support: hid.Support{Supported: false, Reason: "probe_timeout"}}
+		warns = append(warns, fmt.Sprintf("screen probe timed out after %s", p.item))
+	}
+	scancel()
+	return in, sc, warns
 }
 
 // decodeUTF16LE decodes UTF-16LE bytes, stripping a leading BOM if present.

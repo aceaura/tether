@@ -104,10 +104,18 @@ var pairCodeRe = regexp.MustCompile(`PAIR CODE:\s+([0-9A-Z]{4}-[0-9A-Z]{4})`)
 // code printed on its terminal plus a stop function.
 func startAgent(t *testing.T, addr string) string {
 	t.Helper()
+	return startAgentOpts(t, addr, "auto", nil)
+}
+
+// startAgentOpts is startAgent with a policy override and extra env entries
+// (e.g. DISPLAY= to simulate a headless agent).
+func startAgentOpts(t *testing.T, addr, policy string, env []string) string {
+	t.Helper()
 	home := t.TempDir()
-	cmd := exec.Command(agentBin, "-relay", "ws://"+addr, "-policy", "auto",
+	cmd := exec.Command(agentBin, "-relay", "ws://"+addr, "-policy", policy,
 		"-ttl", "90s", "-idle", "60s")
 	cmd.Env = append(os.Environ(), "TETHER_HOME="+home)
+	cmd.Env = append(cmd.Env, env...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

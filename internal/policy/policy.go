@@ -37,6 +37,7 @@ type Decision struct {
 type Policy interface {
 	Mode() Mode
 	Check(ctx context.Context, c proto.Command) Decision
+	CheckOp(ctx context.Context, op Op) Decision
 }
 
 // ParseMode parses a -policy flag value; an invalid value is an error that

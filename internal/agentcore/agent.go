@@ -13,8 +13,10 @@ import (
 
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
+	"github.com/aceaura/tether/internal/hid"
 	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/screencap"
 	"github.com/aceaura/tether/internal/transport"
 	"github.com/aceaura/tether/internal/wire"
 )
@@ -36,6 +38,8 @@ type Options struct {
 	HeartbeatInterval time.Duration // 0 → HeartbeatInterval
 	SessionDir        string        // "" → config.SessionDir()/<sid>
 	OnResult          func(proto.Command, proto.Result)
+	HID               hid.Backend       // nil → hid.Default()
+	Cap               screencap.Backend // nil → screencap.Default()
 }
 
 type Agent struct {
@@ -51,6 +55,8 @@ type Agent struct {
 	hbEvery time.Duration
 	busy    atomic.Bool
 	sessDir string
+	hidB    hid.Backend
+	capB    screencap.Backend
 
 	onResult   func(proto.Command, proto.Result)
 	runningID  atomic.Value // string: command currently executing
@@ -75,6 +81,12 @@ func New(opt Options) (*Agent, error) {
 	if opt.HeartbeatInterval <= 0 {
 		opt.HeartbeatInterval = HeartbeatInterval
 	}
+	if opt.HID == nil {
+		opt.HID = hid.Default()
+	}
+	if opt.Cap == nil {
+		opt.Cap = screencap.Default()
+	}
 	sessDir := opt.SessionDir
 	if sessDir == "" {
 		sessDir = filepath.Join(config.SessionDir(), opt.Transport.SessionID())
@@ -95,6 +107,8 @@ func New(opt Options) (*Agent, error) {
 		hbEvery:  opt.HeartbeatInterval,
 		sessDir:  sessDir,
 		onResult: opt.OnResult,
+		hidB:     opt.HID,
+		capB:     opt.Cap,
 	}
 	a.runningID.Store("")
 	a.stopReason.Store("")
@@ -116,8 +130,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	go a.heartbeatLoop(ctx)
 
-	a.audit.Logf("START policy=%s host=%s user=%s ttl=%s agent=%s",
-		a.pol.Mode(), a.caps.Hostname, a.caps.User, a.ttl, a.caps.AgentVersion)
+	a.audit.Logf("START policy=%s mode=%s host=%s user=%s ttl=%s agent=%s",
+		a.pol.Mode(), a.caps.Mode, a.caps.Hostname, a.caps.User, a.ttl, a.caps.AgentVersion)
 
 	for {
 		e, err := a.tr.Recv(ctx)
@@ -171,6 +185,36 @@ func (a *Agent) handleEnvelope(ctx context.Context, e transport.Envelope) error 
 			a.onResult(c, res)
 		}
 		return a.tr.Send(ctx, transport.Envelope{Kind: transport.KindRes, Body: body})
+	case transport.KindInput:
+		var c proto.Input
+		if err := json.Unmarshal(e.Body, &c); err != nil {
+			return err
+		}
+		a.audit.Logf("RECV input id=%s client=%s events=%d", c.ID, c.Client, len(c.Events))
+		res := a.handleInput(ctx, c)
+		if res.ID == "" {
+			return nil
+		}
+		body, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		return a.tr.Send(ctx, transport.Envelope{Kind: transport.KindInputRes, Body: body})
+	case transport.KindScreen:
+		var c proto.Screen
+		if err := json.Unmarshal(e.Body, &c); err != nil {
+			return err
+		}
+		a.audit.Logf("RECV screen id=%s client=%s monitor=%d", c.ID, c.Client, c.Monitor)
+		res := a.handleScreen(ctx, c)
+		if res.ID == "" {
+			return nil
+		}
+		body, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		return a.tr.Send(ctx, transport.Envelope{Kind: transport.KindScreenRes, Body: body})
 	case transport.KindCtrl:
 		var ctrl proto.Ctrl
 		if err := json.Unmarshal(e.Body, &ctrl); err != nil {
@@ -188,6 +232,9 @@ func (a *Agent) handleEnvelope(ctx context.Context, e transport.Envelope) error 
 		}
 		return nil
 	default:
+		// Old agents only know cmd/ctrl; unknown kinds are logged and dropped
+		// (requirement 4.3).
+		a.audit.Logf("ERROR unknown envelope kind %q dropped", e.Kind)
 		return nil
 	}
 }

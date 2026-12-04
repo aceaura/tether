@@ -29,6 +29,8 @@ const (
 	ExitRejected  = 7
 	ExitOffline   = 8
 	ExitBusy      = 9
+	ExitIntegrity = 10
+	ExitIO        = 11
 )
 
 func main() {
@@ -52,6 +54,10 @@ func run(args []string) int {
 		return runStatus(ctx, args[1:])
 	case "exec":
 		return runExec(ctx, args[1:])
+	case "input":
+		return runInput(ctx, args[1:])
+	case "screen":
+		return runScreen(ctx, args[1:])
 	case "disconnect":
 		return runDisconnect(ctx, args[1:])
 	case "hold":
@@ -86,6 +92,8 @@ usage:
   tether info [--target N] [--json] [--shells]
   tether status [--target N]
   tether exec [--target N] [--shell S] [--cwd D] [--timeout N] [--no-wait] -- <cmd...>
+  tether input [--target N] [--json] -- <event...>
+  tether screen [--target N] [--monitor I] [--o FILE] [--json]
   tether disconnect [--target N] [--all]
   tether hold [--target N] [--ttl 5m]
   tether release [--target N] [--token T]

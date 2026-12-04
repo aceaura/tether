@@ -22,7 +22,8 @@ type SessionInfo struct {
 	OS               string `json:"os"`
 	Arch             string `json:"arch"`
 	Policy           string `json:"policy"`
-	State            string `json:"state"` // ONLINE | STALE | OFFLINE
+	Mode             string `json:"mode,omitempty"` // gui | shell
+	State            string `json:"state"`          // ONLINE | STALE | OFFLINE
 	ShellDefault     string `json:"shell_default"`
 	ShellRecommended string `json:"shell_recommended"`
 	TTLLeftS         int64  `json:"ttl_left_sec"`
