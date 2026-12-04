@@ -11,8 +11,14 @@ import (
 
 // Constants from the contract table in requirements.md.
 const (
-	MaxFrameBytes       = 32768
-	ChunkBytes          = 16384
+	// Size derivation (design.md §3.3): API Gateway caps a WebSocket frame at
+	// 32 KB and a message at 128 KB. A 90000-byte ciphertext chunk base64s to
+	// 120000 B; +256 B envelope overhead = 120256 B < 131072 B message budget.
+	// Frames above WSFrameBytes are split into continuation frames by the
+	// sender (wss.writeMessage) so the relay reassembles one ≤128 KB message.
+	MaxFrameBytes       = 131072
+	WSFrameBytes        = 32768
+	ChunkBytes          = 90000
 	FrameOverheadBudget = 256
 	ReassembleTimeout   = 30 * time.Second
 	MaxChunksPerMsg     = 512

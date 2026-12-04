@@ -288,6 +288,17 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 - `TETHER_DEBUG=1`（或 `tetherd -v`）打开 wire 级日志，排查握手/帧/重连问题。
 - 日志**永不记录帧正文**（命令内容），只记 sid/role/action/result/size。
 
+### 17.4 跨境大传输超时（screen 高分辨率）
+- 症状：小消息（exec/status）秒回，但 `screen --level 1/2/3` 等大传输等到 75s 超时；
+  daemon debug 日志显示帧已完整到达（无 1009），只是每条 ~10s。
+- 根因：中国大陆**直连**海外 relay 的下行链路拥塞，吞吐可低至 ~13 KB/s（上传快、下载慢，
+  不对称）。这是链路问题，不是协议或 API Gateway 限额——分片已正确（90000 B 块 →
+  base64 120256 B < 128 KB，写侧再拆 ≤32 KB 续帧）。
+- 解法：给 CLI/daemon 设 `HTTPS_PROXY=http://127.0.0.1:7897`（Clash 等本地代理）走代理
+  出口，level 1/3 截屏可降到 ~3s。**不要**为此调高超时常量——健康网络远低于 30s 重组窗口。
+- 判别：`tether doctor` 第 7 项打印代理环境变量；设代理前后各跑一次 `screen --level 3`
+  对比耗时即可确认是链路而非协议。
+
 ## 18. 配置与环境变量参考
 
 配置文件：`~/.tether/config`（`TETHER_HOME` 可重定向）。**环境变量永远优先于配置文件。**

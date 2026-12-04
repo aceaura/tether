@@ -47,9 +47,12 @@ func TestFrameSizeUnderLimit(t *testing.T) {
 	if len(b) >= MaxFrameBytes {
 		t.Fatalf("encoded frame %d bytes, must be < MaxFrameBytes %d", len(b), MaxFrameBytes)
 	}
+	// Since v2 the sender fragments WS messages into ≤WSFrameBytes frames, so a
+	// full chunk frame may use most of the 128 KB message budget; only headroom
+	// for the JSON envelope overhead is required.
 	marginPct := (MaxFrameBytes - len(b)) * 100 / MaxFrameBytes
-	if marginPct <= 25 {
-		t.Fatalf("margin %d%%, must be > 25%%", marginPct)
+	if marginPct <= 5 {
+		t.Fatalf("margin %d%%, must be > 5%%", marginPct)
 	}
 }
 
@@ -103,10 +106,10 @@ func TestSplitSingleChunk(t *testing.T) {
 }
 
 func TestSplitManyChunks(t *testing.T) {
-	ct := testBytes(100 * 1024) // 100 KB → ceil(102400/16384) = 7 frames
+	ct := testBytes(100 * 1024) // 100 KB → ceil(102400/90000) = 2 frames
 	frames := dataFrames(t, "sid", "mid", ct)
-	if len(frames) != 7 {
-		t.Fatalf("got %d frames, want 7", len(frames))
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 2", len(frames))
 	}
 	var joined []byte
 	for i, f := range frames {
@@ -328,14 +331,14 @@ func TestCodecRoundTrip(t *testing.T) {
 	// Large body forces multiple chunks through the full path.
 	e := transport.Envelope{
 		Kind: transport.KindCmd,
-		Body: json.RawMessage(`"` + strings.Repeat("a", 40000) + `"`),
+		Body: json.RawMessage(`"` + strings.Repeat("a", 200000) + `"`),
 	}
 	frames, err := Marshal(client, sid, e)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
 	if len(frames) < 2 {
-		t.Fatalf("expected multiple frames for a 40 KB body, got %d", len(frames))
+		t.Fatalf("expected multiple frames for a 200 KB body, got %d", len(frames))
 	}
 	r := NewReassembler(time.Now)
 	var ct []byte

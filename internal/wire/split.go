@@ -7,18 +7,19 @@ import (
 
 // Chunk size derivation (design.md §3.3, must stay in sync):
 //
-//	API Gateway single-frame limit      32768 B
-//	base64 expansion                    4/3
-//	Frame JSON fixed overhead           ≈110 B (t/sid/mid/seq/last/b + 32B sid + 32B mid)
-//	reserve                             FrameOverheadBudget = 256 B
+//	API Gateway per-message payload limit 131072 B
+//	API Gateway single-frame limit         32768 B
+//	base64 expansion                       4/3
+//	Frame JSON fixed overhead              ≈110 B (t/sid/mid/seq/last/b + 32B sid + 32B mid)
+//	reserve                                FrameOverheadBudget = 256 B
 //
-//	ChunkBytes = 16384
-//	  → base64(16384) = 21848 B
-//	  → 21848 + 256   = 22104 B  <  32768 B     margin 33%
+//	ChunkBytes = 90000
+//	  → base64(90000) = 120000 B
+//	  → 120000 + 256  = 120256 B  <  131072 B    margin ≈8%
 //
-// 16 KiB was chosen over the near-limit 23 KiB to leave room for JSON field
-// growth and possible relay-side wrapping. The 128 KB per-message limit never
-// triggers because every chunk is its own independent WebSocket message.
+// A chunk larger than the 32 KB single-frame limit is written as WebSocket
+// continuation frames by wss.writeMessage, so the per-frame limit never
+// triggers either. Larger chunks cut the message count ~5.5× versus 16 KiB.
 
 // Split cuts ciphertext into a sequence of data frames; it errors when the
 // message would exceed MaxChunksPerMsg chunks.

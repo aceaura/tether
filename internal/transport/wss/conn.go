@@ -455,7 +455,7 @@ func (c *Conn) writeFrame(ctx context.Context, f wire.Frame) error {
 	}
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	c.writeMu.Lock()
-	err = ws.Write(wctx, websocket.MessageText, b)
+	err = writeMessage(wctx, ws, b)
 	c.writeMu.Unlock()
 	cancel()
 	if err != nil {
@@ -468,6 +468,32 @@ func (c *Conn) writeFrame(ctx context.Context, f wire.Frame) error {
 	c.logFrame("send", f)
 	c.touch()
 	return nil
+}
+
+// writeMessage writes one WebSocket text message. Payloads above the API
+// Gateway WebSocket frame quota (WSFrameBytes = 32 KB) are split into
+// continuation frames so the relay reassembles them into a single message
+// (≤ MaxFrameBytes = 128 KB). coder/websocket's Conn.Write emits one frame and
+// would trip the 32 KB quota (close code 1009); Conn.Writer fragments.
+func writeMessage(ctx context.Context, ws *websocket.Conn, b []byte) error {
+	if len(b) <= wire.WSFrameBytes {
+		return ws.Write(ctx, websocket.MessageText, b)
+	}
+	w, err := ws.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for off := 0; off < len(b); off += wire.WSFrameBytes {
+		end := off + wire.WSFrameBytes
+		if end > len(b) {
+			end = len(b)
+		}
+		if _, err := w.Write(b[off:end]); err != nil {
+			_ = w.Close()
+			return err
+		}
+	}
+	return w.Close()
 }
 
 // shutdown permanently closes the session: no resume is attempted.

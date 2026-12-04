@@ -86,7 +86,14 @@ sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.
 
 零运维、空置零成本、按消息数与连接分钟数计费。代价是要自己适配 API Gateway 的三个硬
 限制——消息 128 KB / 帧 32 KB、空闲 10 分钟断连、单连接最长 2 小时——这些在
-`internal/wire` 里用应用层分片、4 分钟保活与票据重连解决，对 harness 透明。
+`internal/wire` 里用应用层分片、4 分钟保活与票据重连解决，对 harness 透明。分片块取
+90000 B（base64 后 120256 B < 128 KB），写侧再把超过 32 KB 的消息拆成 WebSocket 续帧，
+避免 API Gateway 以 1009 关闭连接；相比 16 KiB 块消息数减少约 5.5×。
+
+> 跨境链路提示：从中国大陆直连海外 relay 时，大传输（如 `screen` 高分辨率重传）的
+> 下行吞吐可能低至 ~13 KB/s，导致 75s 等待超时（小消息不受影响）。这是链路拥塞而非协议
+> 问题——给 CLI/daemon 设 `HTTPS_PROXY=http://127.0.0.1:7897`（Clash 等本地代理）走代理
+> 出口后，level 1/3 截屏可在 ~3s 内完成。
 
 ## 快速上手
 

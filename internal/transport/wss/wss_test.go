@@ -293,15 +293,15 @@ func TestLargePayloadChunked(t *testing.T) {
 	r := newTestRelay(t)
 	cc, ac, _ := pairUp(t, r, newCode(t), testOpts())
 	ctx := testCtx(t)
-	body := strings.Repeat("x", 200*1024) // 200 KB → 13 chunks of 16 KiB ciphertext
+	body := strings.Repeat("x", 200*1024) // 200 KB → 3 chunks of 90 KB ciphertext
 	framesBefore, msgsBefore := r.FramesSeen(), r.MsgCount()
 	e := env(t, body)
 	if err := cc.Send(ctx, e); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	assertEnv(t, recvEnv(t, ac, 10*time.Second), e)
-	if n := r.FramesSeen() - framesBefore; n < 13 {
-		t.Fatalf("expected ≥13 data frames on the wire, saw %d", n)
+	if n := r.FramesSeen() - framesBefore; n < 3 {
+		t.Fatalf("expected ≥3 data frames on the wire, saw %d", n)
 	}
 	if n := r.MsgCount() - msgsBefore; n != 1 {
 		t.Fatalf("expected exactly 1 logical message, saw %d", n)
@@ -336,7 +336,7 @@ func TestDroppedChunkTimesOut(t *testing.T) {
 	ctx := testCtx(t)
 
 	r.DropNext(1) // drops seq 0 of the next message
-	if err := cc.Send(ctx, env(t, strings.Repeat("y", 40*1024))); err != nil {
+	if err := cc.Send(ctx, env(t, strings.Repeat("y", 200*1024))); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond) // let the surviving chunks arrive
