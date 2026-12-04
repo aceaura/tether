@@ -34,6 +34,10 @@ func Listen() (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
+	// MkdirAll leaves an existing directory's mode alone; tighten it explicitly.
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(path); err == nil {
 		// A connectable socket means a daemon is already serving it.
 		c, derr := net.DialTimeout("unix", path, 200*time.Millisecond)

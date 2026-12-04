@@ -370,6 +370,19 @@ func (c *conn) send(f wire.Frame) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	return c.writeFrame(b)
+}
+
+// sendLocked is send for callers already holding c.wmu.
+func (c *conn) sendLocked(f wire.Frame) error {
+	b, err := wire.Encode(f)
+	if err != nil {
+		return err
+	}
+	return c.writeFrame(b)
+}
+
+func (c *conn) writeFrame(b []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	return c.ws.Write(ctx, websocket.MessageText, b)

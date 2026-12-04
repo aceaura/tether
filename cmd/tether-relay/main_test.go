@@ -184,8 +184,18 @@ func pairSession(t *testing.T, ctx context.Context, url, code string) pairedSess
 	if fa.Role != "agent" || fc.Role != "client" {
 		t.Fatalf("roles: agent=%q client=%q", fa.Role, fc.Role)
 	}
-	if fa.PeerKey != "" || fc.PeerKey != msg1 {
-		t.Fatalf("pek wrong: agent=%q (want empty) client=%q (want stashed msg1)", fa.PeerKey, fc.PeerKey)
+	if fa.PeerKey != "" {
+		t.Fatalf("agent pek = %q, want empty", fa.PeerKey)
+	}
+	// hs{seq:1} may lose the race to pair: then pek is empty and msg1 must
+	// arrive live, strictly after paired.
+	if fc.PeerKey == "" {
+		hs := recvType(t, ctx, client, wire.TypeHS)
+		if hs.Seq != wire.HSMsg1 || hs.Body != msg1 {
+			t.Fatalf("live hs after paired: seq=%d body match=%v", hs.Seq, hs.Body == msg1)
+		}
+	} else if fc.PeerKey != msg1 {
+		t.Fatalf("client pek = %q, want stashed msg1", fc.PeerKey)
 	}
 	if fa.Ticket == "" || fc.Ticket == "" || fa.Ticket == fc.Ticket {
 		t.Fatalf("tickets must be distinct and non-empty")

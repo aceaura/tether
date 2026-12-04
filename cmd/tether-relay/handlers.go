@@ -165,12 +165,17 @@ func (r *relay) onPair(c *conn, f wire.Frame) {
 	c.role = "client"
 	c.authExp = s.exp
 	hsMsg1 := slot.hsMsg1
+	// Hold the client's write lock before the session becomes visible: a
+	// racing hs{seq:1} forwarded by onHS must queue behind the client's paired.
+	// Safe under r.mu because send never takes r.mu, and this conn is fresh.
+	c.wmu.Lock()
 	r.mu.Unlock()
 
 	// v2 (§4.5): only the client's paired carries pek = the stashed Noise
 	// msg1 (empty if hs{seq:1} raced the match; onHS then forwards it live).
 	_ = agent.send(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkAgent, Role: "agent", ExpireAt: s.exp.Unix()})
-	_ = c.send(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: hsMsg1, Role: "client", ExpireAt: s.exp.Unix()})
+	_ = c.sendLocked(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: hsMsg1, Role: "client", ExpireAt: s.exp.Unix()})
+	c.wmu.Unlock()
 	r.log(map[string]any{"route": "pair", "conn": c.id, "sid": sid, "action": "match", "result": "ok"})
 }
 
