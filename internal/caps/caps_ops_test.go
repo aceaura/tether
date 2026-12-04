@@ -25,7 +25,7 @@ type fakeCap struct {
 }
 
 func (f fakeCap) Probe() (hid.Support, []screencap.Monitor) { return f.sup, f.mons }
-func (f fakeCap) Capture(context.Context, int) ([]byte, int, int, error) {
+func (f fakeCap) Capture(context.Context, int, int) ([]byte, int, int, error) {
 	return nil, 0, 0, nil
 }
 

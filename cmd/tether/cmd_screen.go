@@ -39,9 +39,14 @@ func runScreen(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("screen", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
 	monitor := fs.Int("monitor", 0, "monitor index (see tether info)")
+	level := fs.Int("level", 0, "quality level 0..3 (higher = larger, max 4MiB)")
 	out := fs.String("o", "", "output PNG path (default tether-screen-<unixts>.png)")
 	asJSON := fs.Bool("json", false, "print metadata as JSON")
 	if err := fs.Parse(args); err != nil {
+		return ExitUsage
+	}
+	if *level < 0 || *level > proto.MaxScreenLevel {
+		fmt.Fprintf(os.Stderr, "tether screen: -level must be 0..%d\n", proto.MaxScreenLevel)
 		return ExitUsage
 	}
 
@@ -67,7 +72,7 @@ func runScreen(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(proto.MaxOpTimeout)*time.Second+daemon.ResultWaitBuffer+daemon.RPCTimeout)
 	defer cancel()
 	var res proto.ScreenResult
-	if err := screenCall(callCtx, c, map[string]any{"target": t, "monitor": *monitor, "client": clientID()}, &res); err != nil {
+	if err := screenCall(callCtx, c, map[string]any{"target": t, "monitor": *monitor, "level": *level, "client": clientID()}, &res); err != nil {
 		fmt.Fprintln(os.Stderr, "tether:", err)
 		return exitCodeForError(err)
 	}
@@ -91,10 +96,10 @@ func runScreen(ctx context.Context, args []string) int {
 	if *asJSON {
 		printJSON(map[string]any{
 			"path": path, "bytes": len(raw), "sha256": res.SHA256,
-			"width": res.Width, "height": res.Height, "monitor": res.Monitor,
+			"width": res.Width, "height": res.Height, "monitor": res.Monitor, "level": res.Level,
 		})
 	} else {
-		fmt.Printf("%s (%d bytes, %dx%d, monitor %d)\n", path, len(raw), res.Width, res.Height, res.Monitor)
+		fmt.Printf("%s (%d bytes, %dx%d, monitor %d, level %d)\n", path, len(raw), res.Width, res.Height, res.Monitor, res.Level)
 	}
 	return ExitOK
 }

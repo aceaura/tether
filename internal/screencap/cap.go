@@ -1,6 +1,7 @@
 // Package screencap captures one PNG per monitor and downscales it losslessly
-// to fit proto.MaxScreenBytes. Backends are cgo-free: Windows GDI syscalls,
-// macOS screencapture(1), Linux scrot/import candidates.
+// to fit the requested quality level's budget (proto.ScreenPreset). Backends
+// are cgo-free: Windows GDI syscalls, macOS screencapture(1), Linux
+// scrot/import candidates.
 package screencap
 
 import (
@@ -27,25 +28,26 @@ type Monitor struct {
 }
 
 // Backend probes displays and captures PNG bytes (full resolution; the
-// Default wrapper applies the shared size preset).
+// Default wrapper applies the quality-level preset).
 type Backend interface {
 	Probe() (hid.Support, []Monitor)
-	Capture(ctx context.Context, monitor int) (png []byte, w, h int, err error)
+	Capture(ctx context.Context, monitor, level int) (png []byte, w, h int, err error)
 }
 
 var (
-	// ErrScreenTooLarge means the image cannot fit proto.MaxScreenBytes even
-	// after downscaling to a sub-pixel dimension.
+	// ErrScreenTooLarge means the image cannot fit the requested level's
+	// byte budget even after downscaling to a sub-pixel dimension.
 	ErrScreenTooLarge = errors.New("screen_too_large")
 	// ErrUnknownMonitor means the requested monitor index does not exist.
 	ErrUnknownMonitor = errors.New("unknown_monitor")
 )
 
-// Recommended preset, applied platform-independently by the Default wrapper:
-//  1. long edge capped at proto.MaxScreenLongEdge (aspect preserved) — the
-//     vision-model tile sweet spot;
-//  2. if the PNG still exceeds proto.MaxScreenBytes, shrink by downscaleStep
-//     per pass until it fits.
+// Quality presets (proto.ScreenPreset), applied platform-independently by
+// the Default wrapper:
+//  1. long edge capped at the level's limit (aspect preserved; level 3 has
+//     no cap and ships the native image);
+//  2. if the PNG still exceeds the level's byte budget, shrink by
+//     downscaleStep per pass until it fits.
 //
 // Lossless PNG (rather than lossy JPEG) keeps terminal/UI text crisp for AI
 // reading; resolution reduction, not quantization, is the size knob.
@@ -58,8 +60,12 @@ type sizeLimited struct{ inner Backend }
 
 func (s sizeLimited) Probe() (hid.Support, []Monitor) { return s.inner.Probe() }
 
-func (s sizeLimited) Capture(ctx context.Context, monitor int) ([]byte, int, int, error) {
-	raw, _, _, err := s.inner.Capture(ctx, monitor)
+func (s sizeLimited) Capture(ctx context.Context, monitor, level int) ([]byte, int, int, error) {
+	longEdge, budget, ok := proto.ScreenPreset(level)
+	if !ok {
+		return nil, 0, 0, fmt.Errorf("invalid_level: %d", level)
+	}
+	raw, _, _, err := s.inner.Capture(ctx, monitor, level)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -70,7 +76,7 @@ func (s sizeLimited) Capture(ctx context.Context, monitor int) ([]byte, int, int
 		return nil, 0, 0, fmt.Errorf("screen_unavailable: png decode: %w", err)
 	}
 	w, h := cfg.Width, cfg.Height
-	if w <= proto.MaxScreenLongEdge && h <= proto.MaxScreenLongEdge && len(raw) <= proto.MaxScreenBytes {
+	if (longEdge == 0 || (w <= longEdge && h <= longEdge)) && len(raw) <= budget {
 		return raw, w, h, nil
 	}
 	img, err := png.Decode(bytes.NewReader(raw))
@@ -78,12 +84,12 @@ func (s sizeLimited) Capture(ctx context.Context, monitor int) ([]byte, int, int
 		return nil, 0, 0, fmt.Errorf("screen_unavailable: png decode: %w", err)
 	}
 	src := img.Bounds()
-	if src.Dx() > proto.MaxScreenLongEdge || src.Dy() > proto.MaxScreenLongEdge {
+	if longEdge > 0 && (src.Dx() > longEdge || src.Dy() > longEdge) {
 		long := src.Dx()
 		if src.Dy() > long {
 			long = src.Dy()
 		}
-		f := float64(proto.MaxScreenLongEdge) / float64(long)
+		f := float64(longEdge) / float64(long)
 		nw, nh := int(float64(src.Dx())*f), int(float64(src.Dy())*f)
 		if nw < 1 {
 			nw = 1
@@ -100,7 +106,7 @@ func (s sizeLimited) Capture(ctx context.Context, monitor int) ([]byte, int, int
 		raw, img, src = buf.Bytes(), dst, dst.Bounds()
 		w, h = nw, nh
 	}
-	for len(raw) > proto.MaxScreenBytes {
+	for len(raw) > budget {
 		nw := int(float64(src.Dx()) * downscaleStep)
 		nh := int(float64(src.Dy()) * downscaleStep)
 		if nw < 1 || nh < 1 {

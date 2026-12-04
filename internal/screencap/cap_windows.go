@@ -90,7 +90,7 @@ func (windowsBackend) Probe() (hid.Support, []Monitor) {
 	return hid.Support{Supported: true, Backend: "gdi"}, mons
 }
 
-func (windowsBackend) Capture(_ context.Context, monitor int) ([]byte, int, int, error) {
+func (windowsBackend) Capture(_ context.Context, monitor, _ int) ([]byte, int, int, error) {
 	mons, devices := enumMonitors()
 	if monitor < 0 || monitor >= len(mons) {
 		return nil, 0, 0, ErrUnknownMonitor

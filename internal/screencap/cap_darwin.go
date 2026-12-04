@@ -66,7 +66,7 @@ func (darwinBackend) Probe() (hid.Support, []Monitor) {
 	return hid.Support{Supported: true, Backend: "screencapture"}, parsed.Monitors
 }
 
-func (b darwinBackend) Capture(ctx context.Context, monitor int) ([]byte, int, int, error) {
+func (b darwinBackend) Capture(ctx context.Context, monitor, _ int) ([]byte, int, int, error) {
 	_, mons := b.Probe()
 	if monitor < 0 || monitor >= len(mons) {
 		return nil, 0, 0, ErrUnknownMonitor

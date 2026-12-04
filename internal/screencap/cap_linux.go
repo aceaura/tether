@@ -81,7 +81,7 @@ func (b linuxBackend) Probe() (hid.Support, []Monitor) {
 	return hid.Support{Supported: true, Backend: c.name}, mons
 }
 
-func (b linuxBackend) Capture(ctx context.Context, monitor int) ([]byte, int, int, error) {
+func (b linuxBackend) Capture(ctx context.Context, monitor, _ int) ([]byte, int, int, error) {
 	sup, mons := b.Probe()
 	if !sup.Supported {
 		return nil, 0, 0, fmt.Errorf("screen_unavailable: %s", sup.Reason)

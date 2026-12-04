@@ -151,7 +151,7 @@ func TestRunScreenJSONAndDefaultName(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &meta); err != nil {
 		t.Fatalf("json output: %v (%s)", err, out)
 	}
-	for _, k := range []string{"path", "bytes", "sha256", "width", "height", "monitor"} {
+	for _, k := range []string{"path", "bytes", "sha256", "width", "height", "monitor", "level"} {
 		if _, ok := meta[k]; !ok {
 			t.Fatalf("json missing %s: %s", k, out)
 		}
@@ -162,6 +162,47 @@ func TestRunScreenJSONAndDefaultName(t *testing.T) {
 	}
 	if b, err := os.ReadFile(name); err != nil || string(b) != string(raw) {
 		t.Fatalf("written file: %v", err)
+	}
+}
+
+func TestRunScreenLevelValidationNoRPC(t *testing.T) {
+	calls := swapScreenSeams(t, supportedScreenCaps(), func(map[string]any, *proto.ScreenResult) error { return nil })
+	for _, args := range [][]string{{"--level", "4"}, {"--level", "-1"}} {
+		if code := runScreen(context.Background(), args); code != ExitUsage {
+			t.Fatalf("%v: code=%d want 2", args, code)
+		}
+	}
+	if *calls != 0 {
+		t.Fatalf("invalid level must not call RPC, calls=%d", *calls)
+	}
+}
+
+func TestRunScreenLevelEcho(t *testing.T) {
+	raw := []byte{0x89, 'P', 'N', 'G', 2}
+	var gotParams map[string]any
+	swapScreenSeams(t, supportedScreenCaps(), func(p map[string]any, out *proto.ScreenResult) error {
+		gotParams = p
+		r := screenResult(raw)
+		r.Level = 2
+		*out = r
+		return nil
+	})
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lv2.png")
+	out := captureStdout(t, func() {
+		if code := runScreen(context.Background(), []string{"--level", "2", "--o", path, "--json"}); code != ExitOK {
+			t.Errorf("code=%d", code)
+		}
+	})
+	if gotParams["level"] != 2 {
+		t.Fatalf("level param not sent: %v", gotParams)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(out), &meta); err != nil {
+		t.Fatalf("json: %v (%s)", err, out)
+	}
+	if meta["level"] != float64(2) {
+		t.Fatalf("json level must echo agent result: %s", out)
 	}
 }
 

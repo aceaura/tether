@@ -28,7 +28,7 @@ func (f *countingCap) Probe() (hid.Support, []screencap.Monitor) {
 	f.calls++
 	return hid.Support{Supported: true, Backend: "fake"}, nil
 }
-func (f *countingCap) Capture(context.Context, int) ([]byte, int, int, error) {
+func (f *countingCap) Capture(context.Context, int, int) ([]byte, int, int, error) {
 	return nil, 0, 0, nil
 }
 

@@ -26,7 +26,7 @@ func TestLinuxProbeReasons(t *testing.T) {
 	if sup, _ := b.Probe(); sup.Supported || sup.Reason != "screenshot_tool_missing" {
 		t.Fatalf("tool missing probe: %+v", sup)
 	}
-	if _, _, _, err := b.Capture(context.Background(), 0); err == nil {
+	if _, _, _, err := b.Capture(context.Background(), 0, 0); err == nil {
 		t.Fatal("capture without tools must fail")
 	}
 }

@@ -51,9 +51,10 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return e.Code + ": " + e.Message }
 
-// maxRPCLine bounds a single request/response line. screen_result carries up
-// to base64(proto.MaxScreenBytes) ≈ 341 KiB plus JSON overhead; the limit stays
-// at the wire ciphertext budget (8 MiB), not the exec output budget.
+// maxRPCLine bounds a single request/response line. A level-3 screen_result
+// carries up to base64(proto.ScreenHardMaxBytes) ≈ 5.33 MiB plus JSON
+// overhead; the limit stays at the wire ciphertext budget (8 MiB), not the
+// exec output budget.
 const maxRPCLine = 8 << 20
 
 // rpcErrorFor maps a Go error to an RPCError with the right code.
@@ -186,6 +187,7 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 		var p struct {
 			Target  string `json:"target"`
 			Monitor int    `json:"monitor"`
+			Level   int    `json:"level,omitempty"`
 			Client  string `json:"client,omitempty"`
 			Timeout int    `json:"timeout,omitempty"`
 		}
@@ -196,7 +198,7 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 		if err != nil {
 			return errResponse(r.ID, err)
 		}
-		res, err := s.Screen(ctx, proto.Screen{Monitor: p.Monitor, Client: p.Client, Timeout: p.Timeout})
+		res, err := s.Screen(ctx, proto.Screen{Monitor: p.Monitor, Level: p.Level, Client: p.Client, Timeout: p.Timeout})
 		if err != nil {
 			return errResponse(r.ID, err)
 		}

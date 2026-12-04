@@ -120,6 +120,9 @@ func (a *Agent) handleScreen(ctx context.Context, c proto.Screen) proto.ScreenRe
 		a.audit.Logf("REJECTED id=%s reason=%q", c.ID, err.Error())
 		return proto.ScreenResult{}
 	}
+	if c.Level < 0 || c.Level > proto.MaxScreenLevel {
+		return a.rejectScreen(c.ID, "invalid_level")
+	}
 	release, busyReason := a.acquireGate(c.ID)
 	if busyReason != "" {
 		return a.rejectScreen(c.ID, busyReason)
@@ -137,14 +140,14 @@ func (a *Agent) handleScreen(ctx context.Context, c proto.Screen) proto.ScreenRe
 		}
 		return a.rejectScreen(c.ID, fmt.Sprintf("unknown_monitor: available %s", strings.Join(idx, ", ")))
 	}
-	if d := a.pol.CheckOp(ctx, policy.Op{Kind: "screen", Summary: fmt.Sprintf("screen monitor %d", c.Monitor)}); !d.Allow {
+	if d := a.pol.CheckOp(ctx, policy.Op{Kind: "screen", Summary: fmt.Sprintf("screen monitor %d level %d", c.Monitor, c.Level)}); !d.Allow {
 		return a.rejectScreen(c.ID, d.Reason)
 	}
 
 	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(opTimeout(c.Timeout))*time.Second)
 	defer cancel()
-	pngBytes, w, h, err := a.capB.Capture(runCtx, c.Monitor)
+	pngBytes, w, h, err := a.capB.Capture(runCtx, c.Monitor, c.Level)
 	if err != nil {
 		switch {
 		case errors.Is(err, screencap.ErrScreenTooLarge):
@@ -163,11 +166,12 @@ func (a *Agent) handleScreen(ctx context.Context, c proto.Screen) proto.ScreenRe
 		Width:      w,
 		Height:     h,
 		Monitor:    c.Monitor,
+		Level:      c.Level,
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	proto.SignScreenResult(a.secret, &res)
-	a.audit.Logf("EXEC screen id=%s bytes=%d sha=%.12s %dx%d monitor=%d dur=%dms",
-		res.ID, len(pngBytes), res.SHA256, w, h, c.Monitor, res.DurationMs)
+	a.audit.Logf("EXEC screen id=%s level=%d bytes=%d sha=%.12s %dx%d monitor=%d dur=%dms",
+		res.ID, c.Level, len(pngBytes), res.SHA256, w, h, c.Monitor, res.DurationMs)
 	a.touchIdle()
 	return res
 }

@@ -42,17 +42,19 @@ func (f *opsHID) Inject(_ context.Context, ev []proto.InputEvent, _ inputspec.Re
 }
 
 type opsCap struct {
-	sup   hid.Support
-	mons  []screencap.Monitor
-	png   []byte
-	w, h  int
-	err   error
-	calls int
+	sup      hid.Support
+	mons     []screencap.Monitor
+	png      []byte
+	w, h     int
+	err      error
+	calls    int
+	gotLevel int
 }
 
 func (f *opsCap) Probe() (hid.Support, []screencap.Monitor) { return f.sup, f.mons }
-func (f *opsCap) Capture(context.Context, int) ([]byte, int, int, error) {
+func (f *opsCap) Capture(_ context.Context, _, level int) ([]byte, int, int, error) {
 	f.calls++
+	f.gotLevel = level
 	return f.png, f.w, f.h, f.err
 }
 
@@ -86,6 +88,45 @@ func signedScreen(monitor int) proto.Screen {
 	c := proto.Screen{ID: proto.NewID(), TS: time.Now().Unix(), Monitor: monitor, Timeout: 30}
 	proto.SignScreen(testSecret, &c)
 	return c
+}
+
+func signedScreenLevel(monitor, level int) proto.Screen {
+	c := proto.Screen{ID: proto.NewID(), TS: time.Now().Unix(), Monitor: monitor, Level: level, Timeout: 30}
+	proto.SignScreen(testSecret, &c)
+	return c
+}
+
+func TestScreenLevelPassThroughAndEcho(t *testing.T) {
+	cp := &opsCap{sup: hid.Support{Supported: true}, png: []byte{0x89, 'P', 'N', 'G'}, w: 8, h: 8}
+	a, auditPath := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	s := a.handleScreen(context.Background(), signedScreenLevel(0, 2))
+	if s.Rejected != "" || s.Level != 2 || cp.gotLevel != 2 {
+		t.Fatalf("level must pass through and echo: %+v gotLevel=%d", s, cp.gotLevel)
+	}
+	if !proto.VerifyScreenResult(testSecret, s) {
+		t.Fatal("bad signature")
+	}
+	audit := auditContent(t, auditPath)
+	if !strings.Contains(audit, "level=2") {
+		t.Fatalf("audit missing level: %s", audit)
+	}
+	if strings.Contains(audit, s.PNG) {
+		t.Fatal("audit leaked base64 image")
+	}
+}
+
+func TestScreenInvalidLevelZeroCapture(t *testing.T) {
+	cp := &opsCap{sup: hid.Support{Supported: true}, png: []byte{0x89, 'P', 'N', 'G'}, w: 8, h: 8}
+	a, _ := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	for _, lvl := range []int{-1, proto.MaxScreenLevel + 1} {
+		s := a.handleScreen(context.Background(), signedScreenLevel(0, lvl))
+		if s.Rejected != "invalid_level" {
+			t.Fatalf("level %d: want invalid_level, got %+v", lvl, s)
+		}
+	}
+	if cp.calls != 0 {
+		t.Fatalf("invalid level must not capture, calls=%d", cp.calls)
+	}
 }
 
 func TestInputValidateFirstZeroInjection(t *testing.T) {

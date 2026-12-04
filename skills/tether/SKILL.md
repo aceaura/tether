@@ -437,14 +437,15 @@ tether daemon-stop                 # 停本机 daemon（按需）
 ### 22.1 命令与输出
 ```
 tether input [--target <N>] [--json] -- <event...>    # -- 必需（同 exec 纪律）
-tether screen [--target <N>] [--monitor <I>] [--o <out.png>] [--json]
+tether screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--json]
 ```
 - 语法解析与校验在**本地**先跑：token 错/超上限 → exit 2，不接触 daemon。
 - caps 预检：远端 `input`/`screen` unsupported → exit 7 打印 reason，不发 RPC。
 - input 打印 `injected N`；`--json` 输出 `{injected, exit}`。中途失败 exit 1 且 injected=已注入数（不重试）。
-- screen 默认写 `tether-screen-<unixts>.png`，打印 path/bytes/WxH/monitor；`--json` 输出 `{path, bytes, sha256, width, height, monitor}`。
+- screen 默认写 `tether-screen-<unixts>.png`，打印 path/bytes/WxH/monitor/level；`--json` 输出 `{path, bytes, sha256, width, height, monitor, level}`。
 - **完整性契约**：sha256/base64 不符 → exit 10 且**不写盘**；原子写（同目录 temp+rename）任一步失败 → exit 11 且 temp 已清理。
 - `--monitor` 索引见 `tether info`（caps.screen.monitors）；越界 → reject `unknown_monitor`。
+- **看不清就升级重传**：`--level` 越界（<0 或 >3）本地 exit 2 不发 RPC；每次重传是全新请求，按 §22.5 阶梯逐级提升，不要跳级滥用带宽。
 
 ### 22.2 事件 token 表（每个 argv 元素一个 token）
 | token | 含义 |
@@ -475,7 +476,17 @@ tether screen [--target <N>] [--monitor <I>] [--o <out.png>] [--json]
 - **Windows 安全桌面**（UAC 提示、锁屏、Ctrl+Alt+Del）：注入被拦（`input_blocked`）、截屏黑屏。请持有者物理操作；提权需求走 `-admin` 双 agent 模式（§19.1）。
 - 非提权 agent 向提权窗口注入会被 UIPI 拦截——同样走 `-admin` 会话。
 - DRM/分层窗口截屏可能黑块（BitBlt CAPTUREBLT 不含 layered window）。
-- **推荐画质预设（两级，AI harness 惯例）**：①长边 >1568px 先保宽高比 PNG 无损降采样到长边 1568（视觉模型 tile 甜区，再大模型端也会缩）；②仍 >256KiB 再按 0.75 步长循环降采样到 ≤256KiB。长边与字节都达标的原图原样全分辨率返回；返回宽高永远与返回字节一致——文字保持锐利，利于 AI 读屏。极端噪声图降到 <1px 仍超才 reject `screen_too_large`（正常截屏不会触发）。
+- **画质阶梯（四级，显式 `--level` 重传）**：默认 level 0 是 AI harness 惯例预设；看不清小字/细节时逐级申请更高分辨率重传，任何级别 PNG 原始字节 ≤4MiB 硬上限。
+
+  | level | 长边上限（保宽高比） | PNG 预算 | 用途 |
+  |---|---|---|---|
+  | 0（默认） | 1568px | 256KiB | 视觉模型 tile 甜区（再大模型端也会缩） |
+  | 1 | 2048px | 1MiB | 第一次重传：小字/密集 UI |
+  | 2 | 3136px | 2MiB | 第二次重传：像素级检查 |
+  | 3 | 原图（无长边上限） | 4MiB | 顶格原生分辨率 |
+
+  每级内部仍是两步：①长边超限先保宽高比 PNG 无损降采样；②仍超该级预算按 0.75 步长循环。长边与字节都达标的原图原样返回；返回宽高永远与返回字节一致——文字保持锐利，利于 AI 读屏。极端噪声图降到 <1px 仍超才 reject `screen_too_large`（正常截屏不会触发）。
+  **混版注意**：level 0 与旧版 agent 完全兼容；`--level >0` 需要 agent 升级到含本特性的版本，旧 agent 会验签拒收，表现为等待超时——先 `tether info` 确认版本或升级 agent。
 - 截屏是单张快照：要看变化就隔段时间再截一张，不要高频轮询。
 
 ### 22.6 GUI / shell 双模式（配对后自动识别）

@@ -93,7 +93,7 @@ usage:
   tether status [--target N]
   tether exec [--target N] [--shell S] [--cwd D] [--timeout N] [--no-wait] -- <cmd...>
   tether input [--target N] [--json] -- <event...>
-  tether screen [--target N] [--monitor I] [--o FILE] [--json]
+  tether screen [--target N] [--monitor I] [--level 0..3] [--o FILE] [--json]
   tether disconnect [--target N] [--all]
   tether hold [--target N] [--ttl 5m]
   tether release [--target N] [--token T]

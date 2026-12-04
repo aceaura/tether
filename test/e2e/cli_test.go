@@ -97,6 +97,9 @@ func TestCLIOps(t *testing.T) {
 	if _, ec := runCLI(t, home, "input", "key:a"); ec != 2 {
 		t.Fatalf("input missing --: exit=%d want=2", ec)
 	}
+	if _, ec := runCLI(t, home, "screen", "--level", "4"); ec != 2 {
+		t.Fatalf("screen level out of range: exit=%d want=2", ec)
+	}
 
 	addr := startRelay(t)
 	roCode := startAgentOpts(t, addr, "readonly", nil)
@@ -113,6 +116,12 @@ func TestCLIOps(t *testing.T) {
 		mustCLI(t, home, 0, "screen", "--target", "hd", "--o", path)
 		if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
 			t.Fatalf("screen output file: %v", err)
+		}
+		path3 := filepath.Join(home, "shot-lv3.png")
+		mustCLI(t, home, 0, "screen", "--target", "hd", "--level", "3", "--o", path3)
+		fi, err := os.Stat(path3)
+		if err != nil || fi.Size() == 0 || fi.Size() > 4<<20 {
+			t.Fatalf("level 3 output file: %v size=%d", err, fi.Size())
 		}
 	} else {
 		out = mustCLI(t, home, 7, "screen", "--target", "hd")
@@ -135,6 +144,10 @@ func TestCLIOps(t *testing.T) {
 	out = mustCLI(t, home, 7, "screen", "--target", "sh")
 	if !strings.Contains(out, "shell_mode") {
 		t.Fatalf("shell screen rejection: %s", out)
+	}
+	out = mustCLI(t, home, 7, "screen", "--target", "sh", "--level", "2")
+	if !strings.Contains(out, "shell_mode") {
+		t.Fatalf("quality level must not bypass shell mode gate: %s", out)
 	}
 	out = mustCLI(t, home, 0, "exec", "--target", "sh", "--", "echo shell-ok")
 	if !strings.Contains(out, "shell-ok") {

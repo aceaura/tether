@@ -105,6 +105,7 @@ tether info --shells --target lab
 tether exec --target lab -- "echo hello"
 tether input --target lab -- key:ctrl+a text:hello   # 键鼠注入（事件语法见 SKILL §22）
 tether screen --target lab --o shot.png              # 单张截屏，sha256 校验+原子写
+tether screen --target lab --level 2 --o zoom.png    # 看不清时分级重传（0..3）
 tether disconnect --target lab
 ```
 
@@ -114,7 +115,9 @@ tether disconnect --target lab
 会话分 **gui / shell 两种模式**：agent `-mode auto|gui|shell`（默认 auto 自动探测图形
 会话），配对后 `connect`/`info` 输出 `mode`。gui 模式键鼠+截屏+exec 全量可用；shell 模式
 （服务/无头 SSH/无 DISPLAY）仅 exec，input/screen 以 `shell_mode` 原因预检拒绝。截屏在
-远端按「长边 ≤1568px + ≤256KiB」两级 PNG 无损降采样，文字锐利、体积适配视觉模型。
+远端按四级画质阶梯做 PNG 无损降采样：默认 level 0「长边 ≤1568px + ≤256KiB」（文字锐利、
+体积适配视觉模型）；看不清时 `--level 1/2/3` 显式重传逐级提升（2048px/1MiB →
+3136px/2MiB → 原图/4MiB 硬上限）。level 0 与旧版 agent 兼容，level>0 需新版 agent。
 
 ## 安装选项
 

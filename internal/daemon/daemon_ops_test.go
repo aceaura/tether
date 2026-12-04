@@ -16,6 +16,7 @@ import (
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/screencap"
 	"github.com/aceaura/tether/internal/transport/stub"
+	"github.com/aceaura/tether/internal/wire"
 )
 
 type daemonHID struct{}
@@ -31,7 +32,7 @@ func (d daemonCap) Probe() (hid.Support, []screencap.Monitor) {
 	return hid.Support{Supported: true, Backend: "fake"},
 		[]screencap.Monitor{{Index: 0, W: 1920, H: 1080, Primary: true}}
 }
-func (d daemonCap) Capture(context.Context, int) ([]byte, int, int, error) {
+func (d daemonCap) Capture(context.Context, int, int) ([]byte, int, int, error) {
 	return d.png, 1920, 1080, nil
 }
 
@@ -56,10 +57,14 @@ func inputAs(c *Client, target, client string, ev []proto.InputEvent) (proto.Inp
 }
 
 func screenAs(c *Client, target, client string, monitor int) (proto.ScreenResult, error) {
+	return screenAsLevel(c, target, client, monitor, 0)
+}
+
+func screenAsLevel(c *Client, target, client string, monitor, level int) (proto.ScreenResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	var res proto.ScreenResult
-	err := c.Call(ctx, "screen", map[string]any{"target": target, "monitor": monitor, "client": client}, &res)
+	err := c.Call(ctx, "screen", map[string]any{"target": target, "monitor": monitor, "level": level, "client": client}, &res)
 	return res, err
 }
 
@@ -98,6 +103,14 @@ func TestOpsRoundTrip(t *testing.T) {
 	if sr.SHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatal("sha mismatch")
 	}
+
+	sr2, err := screenAsLevel(c, "lab", "harness", 0, 2)
+	if err != nil {
+		t.Fatalf("level 2 screen rpc: %v", err)
+	}
+	if sr2.Rejected != "" || sr2.Level != 2 {
+		t.Fatalf("level must round-trip and echo: %+v", sr2)
+	}
 }
 
 func TestOpsHoldBlocksOtherClient(t *testing.T) {
@@ -132,33 +145,48 @@ func TestOpsOffline(t *testing.T) {
 	}
 }
 
-// TestScreenLargeReassembly pushes a MaxScreenBytes raw PNG (256 KiB,
-// ≈341 KiB base64 envelope) through the stub relay's chunk/reassemble path
-// and asserts byte integrity.
+// TestScreenLargeReassembly pushes budget-sized raw PNGs (level 0: 256 KiB;
+// level 3: the 4 MiB hard cap, ≈5.33 MiB base64 envelope) through the stub
+// relay's chunk/reassemble path and asserts byte integrity and the chunk
+// budget.
 func TestScreenLargeReassembly(t *testing.T) {
 	t.Setenv("TETHER_HOME", t.TempDir())
-	raw := make([]byte, proto.MaxScreenBytes)
-	for i := range raw {
-		raw[i] = byte(i * 7)
-	}
-	r := stub.NewRelay(t)
-	code, _ := startAgentOpt(t, r, opsOptions(raw))
-	c := startDaemon(t, Options{WSS: fastOpts()})
-	connectSession(t, c, code, "lab", r.URL())
+	for _, tc := range []struct {
+		name  string
+		size  int
+		level int
+	}{
+		{"level0", proto.MaxScreenBytes, 0},
+		{"level3-hard-cap", proto.ScreenHardMaxBytes, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := make([]byte, tc.size)
+			for i := range raw {
+				raw[i] = byte(i * 7)
+			}
+			r := stub.NewRelay(t)
+			code, _ := startAgentOpt(t, r, opsOptions(raw))
+			c := startDaemon(t, Options{WSS: fastOpts()})
+			connectSession(t, c, code, "lab", r.URL())
 
-	sr, err := screenAs(c, "lab", "harness", 0)
-	if err != nil {
-		t.Fatalf("large screen rpc: %v", err)
-	}
-	got, err := base64.StdEncoding.DecodeString(sr.PNG)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != len(raw) {
-		t.Fatalf("reassembled %d bytes, want %d", len(got), len(raw))
-	}
-	sum := sha256.Sum256(got)
-	if hex.EncodeToString(sum[:]) != sr.SHA256 {
-		t.Fatal("reassembled image sha mismatch")
+			sr, err := screenAsLevel(c, "lab", "harness", 0, tc.level)
+			if err != nil {
+				t.Fatalf("large screen rpc: %v", err)
+			}
+			got, err := base64.StdEncoding.DecodeString(sr.PNG)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(raw) {
+				t.Fatalf("reassembled %d bytes, want %d", len(got), len(raw))
+			}
+			sum := sha256.Sum256(got)
+			if hex.EncodeToString(sum[:]) != sr.SHA256 {
+				t.Fatal("reassembled image sha mismatch")
+			}
+			if chunks := (len(sr.PNG) + wire.ChunkBytes - 1) / wire.ChunkBytes; chunks > wire.MaxChunksPerMsg {
+				t.Fatalf("envelope needs %d chunks, budget %d", chunks, wire.MaxChunksPerMsg)
+			}
+		})
 	}
 }
