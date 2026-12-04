@@ -124,7 +124,8 @@ tether disconnect --target lab
 （服务/无头 SSH/无 DISPLAY）仅 exec，input/screen 以 `shell_mode` 原因预检拒绝。截屏在
 远端按四级画质阶梯做 PNG 无损降采样：默认 level 0「长边 ≤1568px + ≤256KiB」（文字锐利、
 体积适配视觉模型）；看不清时 `--level 1/2/3` 显式重传逐级提升（2048px/1MiB →
-3136px/2MiB → 原图/4MiB 硬上限）。level 0 与旧版 agent 兼容，level>0 需新版 agent。
+3136px/2MiB → 原图/4MiB 硬上限）。线路协议现为 v3（大帧分片），**不向后兼容**：
+relay/CLI/agent 须同版部署，旧版端点握手即被 `bad_version` 拒绝。
 
 ## 安装选项
 

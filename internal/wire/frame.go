@@ -25,7 +25,7 @@ const (
 	PingInterval        = 4 * time.Minute
 	PongTimeout         = 30 * time.Second
 	DedupeWindow        = 15 * time.Minute
-	ProtocolVersion     = 2 // v1 task 13: Noise_XXpsk3 line handshake (design.md §4.5)
+	ProtocolVersion     = 3 // 3: 90KB chunks + continuation frames (§3.3); no backward compat, relay rejects v<=2 with bad_version
 )
 
 // Type is the frame type (design.md §3.1).

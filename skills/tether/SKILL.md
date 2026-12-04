@@ -497,7 +497,7 @@ tether screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--j
   | 3 | 原图（无长边上限） | 4MiB | 顶格原生分辨率 |
 
   每级内部仍是两步：①长边超限先保宽高比 PNG 无损降采样；②仍超该级预算按 0.75 步长循环。长边与字节都达标的原图原样返回；返回宽高永远与返回字节一致——文字保持锐利，利于 AI 读屏。极端噪声图降到 <1px 仍超才 reject `screen_too_large`（正常截屏不会触发）。
-  **混版注意**：level 0 与旧版 agent 完全兼容；`--level >0` 需要 agent 升级到含本特性的版本，旧 agent 会验签拒收，表现为等待超时——先 `tether info` 确认版本或升级 agent。
+  **版本纪律（不向后兼容）**：线路协议现为 **v3**（90KB 分片+续帧），relay 对旧版（v≤2）端点在握手时直接 `bad_version` 拒绝——CLI/daemon/agent/relay 必须同版部署，connect 报 bad_version 就升级两端二进制。同协议版本内，`--level >0` 需要 agent 含画质阶梯特性（旧 agent 验签拒收表现为等待超时）——先 `tether info` 确认版本或升级 agent。
 - 截屏是单张快照：要看变化就隔段时间再截一张，不要高频轮询。
 
 ### 22.6 GUI / shell 双模式（配对后自动识别）
