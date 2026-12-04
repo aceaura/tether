@@ -42,8 +42,10 @@ $env:TETHER_COMPONENT='agent'; irm https://raw.githubusercontent.com/aceaura/tet
 **远端需要管理员权限时**：在远端普通 PowerShell 里执行下面一行。未提权时会自动弹 UAC（由远端持有者点「是」），在管理员窗口里完成安装并启动 `-admin` 会话；已提权则直接执行。会话名自动取本机主机名加 `-admin`：
 
 ```powershell
-$c='$env:TETHER_COMPONENT=''agent''; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex; tether-agent -name "$(hostname)-admin" -policy auto'; if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){iex $c}else{Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command',$c}
+$c='$env:TETHER_COMPONENT=''agent''; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex; tether-agent -name "$(hostname)-admin" -policy auto'; if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){iex $c}else{$e=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($c)); Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-EncodedCommand',$e}
 ```
+
+提权分支用 `-EncodedCommand` 传命令：`-Command` 经 `Start-Process` 会剥掉内层双引号，把 `"$(hostname)-admin"` 拆成两个参数（报 `flag provided but not defined: -admin`）；`-NoExit` 保留窗口以便查看报错或配对码。若所在网络缓存了旧的 latest 资产（表现为版本号或默认策略不对），在 `$c` 里加 `$env:TETHER_VERSION=''v0.2.0''; ` 固定走 tag 地址。
 
 Linux / macOS 对应为（`sudo` 会重置 PATH 和 HOME，所以用绝对路径并显式传 relay）：
 

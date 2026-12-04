@@ -328,6 +328,16 @@ tether-agent -relay <URL> [-policy readonly|confirm|auto] [-ttl 2h] [-idle 15m] 
 tether-agent -relay <URL> -name "$(hostname)-admin" -policy auto
 ```
 
+Windows 也可在**普通** PowerShell 里执行下面一行自动提权（未提权时弹 UAC，由持有者点「是」）：
+
+```powershell
+$c='tether-agent -name "$(hostname)-admin" -policy auto'; if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){iex $c}else{$e=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($c)); Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-EncodedCommand',$e}
+```
+
+提权传命令**必须**用 `-EncodedCommand`：`-Command` 经 `Start-Process` 会剥内层双引号，
+`"$(hostname)-admin"` 被拆成两个参数（报 `flag provided but not defined: -admin`）；
+`-NoExit` 保留窗口以便看报错/配对码。
+
 ```bash
 # Linux/macOS 远端持有者执行（sudo 密码由持有者本人输入）；主机名自动读取
 sudo "$(command -v tether-agent)" -relay <URL> -name "$(hostname)-admin" -policy auto
@@ -361,6 +371,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | `connect <码>` 不给 relay | exit 6 配置错误 | 加 `--relay` 或设 `TETHER_RELAY_URL` |
 | 假定远端是 bash | 语法错/命令变形 | 先 `info --shells`，按 family 写 |
 | 多层嵌套双引号 | 内层引号被剥、命令变形 | 单层引号 / here-string / heredoc / 落文件 |
+| `Start-Process powershell -Command` 传含双引号的命令 | 内层引号被剥、参数拆散（`-name` 值断开报 flag not defined） | 用 `-EncodedCommand`（Base64 整体传递） |
 | 本地双引号包 `$VAR` | 被本地 shell 先展开 | 本地用单引号保住远端变量 |
 | 被拒后改写重试 | 违反纪律、可能触发副作用 | 上报用户，让其决定（§12.4） |
 | 多会话自行挑靶机 | 在错误机器上不可逆损害 | 问用户（§5） |
