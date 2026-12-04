@@ -9,6 +9,7 @@ import (
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/policy"
+	"github.com/aceaura/tether/internal/term"
 	"github.com/aceaura/tether/internal/version"
 )
 
@@ -30,17 +31,17 @@ func run(ctx context.Context, fl agentFlags) error {
 		}
 		defer tty.Close()
 	}
-	pol, err := policy.New(mode, os.Stdout, tty)
+	pol, err := policy.New(mode, term.Out, tty)
 	if err != nil {
 		return err
 	}
 	audit, warn := agentcore.NewAudit(config.AuditPath())
 	if warn != nil {
-		fmt.Fprintln(os.Stderr, "warning:", warn)
+		term.Errln("warning:", warn)
 	}
 	if mode == policy.ModeAuto {
 		msg := "WARNING: policy=auto — commands execute without per-command confirmation; the dangerous-command blacklist is a safety net, not a security boundary."
-		fmt.Fprintln(os.Stderr, msg)
+		term.Errln(msg)
 		audit.Logf("%s", msg)
 	}
 

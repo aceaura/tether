@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -156,8 +157,8 @@ func (a *Agent) handleEnvelope(ctx context.Context, e transport.Envelope) error 
 		if err := json.Unmarshal(e.Body, &c); err != nil {
 			return err
 		}
-		a.audit.Logf("RECV id=%s client=%s shell=%s cwd=%s timeout=%ds cmd=%q",
-			c.ID, c.Client, c.Shell, c.Cwd, c.Timeout, c.Cmd)
+		a.audit.Logf("RECV id=%s client=%s shell=%s cwd=%s timeout=%ds\n  cmd: %s",
+			c.ID, c.Client, c.Shell, c.Cwd, c.Timeout, strings.ReplaceAll(c.Cmd, "\n", "\n  "))
 		res := a.handleCommand(ctx, c)
 		if res.ID == "" {
 			return nil // dropped: duplicate or failed verification

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aceaura/tether/internal/crypto"
+	"github.com/aceaura/tether/internal/term"
 	"github.com/aceaura/tether/internal/transport/wss"
 )
 
@@ -43,11 +44,11 @@ func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, la
 			if collisions > maxCollisionRetries {
 				return nil, wss.PairedInfo{}, fmt.Errorf("pair code collision %d times, giving up: %w", collisions, err)
 			}
-			fmt.Printf("[pair] code collision, regenerating (%d/%d)\n", collisions, maxCollisionRetries)
+			term.Printf("[pair] code collision, regenerating (%d/%d)\n", collisions, maxCollisionRetries)
 		case errors.Is(err, context.DeadlineExceeded):
-			fmt.Println("[pair] code expired unpaired, rotating")
+			term.Println("[pair] code expired unpaired, rotating")
 		default:
-			fmt.Printf("[pair] relay unreachable: %v (retry in 3s)\n", err)
+			term.Printf("[pair] relay unreachable: %v (retry in 3s)\n", err)
 			select {
 			case <-ctx.Done():
 				return nil, wss.PairedInfo{}, ctx.Err()
@@ -58,21 +59,21 @@ func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, la
 }
 
 func showPairCode(code, policyMode, label string) {
-	fmt.Println()
-	fmt.Println("================================================")
-	fmt.Printf("  PAIR CODE:  %s\n", crypto.FormatPairCode(code))
-	fmt.Printf("  host: %s   policy: %s\n", label, policyMode)
-	fmt.Printf("  valid %s; a fresh code prints if it expires\n", crypto.PairCodeTTL)
-	fmt.Println()
-	fmt.Println("  On your local machine:")
-	fmt.Printf("    tether connect %s\n", crypto.FormatPairCode(code))
+	term.Println()
+	term.Println("================================================")
+	term.Printf("  PAIR CODE:  %s\n", crypto.FormatPairCode(code))
+	term.Printf("  host: %s   policy: %s\n", label, policyMode)
+	term.Printf("  valid %s; a fresh code prints if it expires\n", crypto.PairCodeTTL)
+	term.Println()
+	term.Println("  On your local machine:")
+	term.Printf("    tether connect %s\n", crypto.FormatPairCode(code))
 	switch policyMode {
 	case "readonly":
-		fmt.Println("  Only read-only diagnostic commands will run.")
+		term.Println("  Only read-only diagnostic commands will run.")
 	case "confirm":
-		fmt.Println("  Every command needs a y/n key press on this terminal.")
+		term.Println("  Every command needs a y/n key press on this terminal.")
 	case "auto":
-		fmt.Println("  Commands run automatically (dangerous ones are blocked).")
+		term.Println("  Commands run automatically (dangerous ones are blocked).")
 	}
-	fmt.Println("================================================")
+	term.Println("================================================")
 }

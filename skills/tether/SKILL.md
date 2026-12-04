@@ -372,6 +372,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | 假定远端是 bash | 语法错/命令变形 | 先 `info --shells`，按 family 写 |
 | 多层嵌套双引号 | 内层引号被剥、命令变形 | 单层引号 / here-string / heredoc / 落文件 |
 | `Start-Process powershell -Command` 传含双引号的命令 | 内层引号被剥、参数拆散（`-name` 值断开报 flag not defined） | 用 `-EncodedCommand`（Base64 整体传递） |
+| Go 程序向控制台裸写 `\n` | PS 5.1 子进程把继承控制台切到 VT 且不还原，VT 下 `\n` 只换行不回车→输出阶梯状 | 控制台写显式 `\r\n`（agent 走 internal/term，三种控制台模式都正确） |
 | 本地双引号包 `$VAR` | 被本地 shell 先展开 | 本地用单引号保住远端变量 |
 | 被拒后改写重试 | 违反纪律、可能触发副作用 | 上报用户，让其决定（§12.4） |
 | 多会话自行挑靶机 | 在错误机器上不可逆损害 | 问用户（§5） |

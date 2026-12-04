@@ -8,6 +8,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/aceaura/tether/internal/term"
 )
 
 // Audit writes structured events to both the terminal and a 0600 file.
@@ -21,7 +23,7 @@ type Audit struct {
 // it degrades to terminal-only output and returns a non-nil warning; the
 // returned Audit is still usable and startup must not abort.
 func NewAudit(path string) (*Audit, error) {
-	a := &Audit{term: os.Stdout}
+	a := &Audit{term: term.Out}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return a, fmt.Errorf("audit file unavailable (%v), logging to terminal only", err)
