@@ -1,0 +1,48 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/aceaura/tether/internal/proto"
+)
+
+// confirmPolicy asks the remote holder for every command: it prints the full
+// command and the originating client on the tty and waits for y/n. Anything
+// other than y — another key, a read error, or silence past ConfirmTimeout —
+// is a rejection (requirement 7.4).
+type confirmPolicy struct {
+	out io.Writer
+	tty TTY
+}
+
+func (p *confirmPolicy) Mode() Mode { return ModeConfirm }
+
+func (p *confirmPolicy) Check(ctx context.Context, c proto.Command) Decision {
+	prompt := fmt.Sprintf("[tether] client=%s cmd=%s\nallow? [y/N] ", c.Client, c.Cmd)
+	if _, err := p.tty.Write([]byte(prompt)); err != nil {
+		return Decision{Allow: false, Reason: fmt.Sprintf("cannot write confirm prompt to tty: %v", err)}
+	}
+	if p.out != nil {
+		_, _ = io.WriteString(p.out, prompt)
+	}
+
+	// The effective deadline is the earlier of the caller's ctx deadline and
+	// ConfirmTimeout; tests drive the timeout with a short-lived ctx.
+	cctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
+	defer cancel()
+
+	r, err := p.tty.ReadKey(cctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return Decision{Allow: false, Reason: fmt.Sprintf("confirmation timed out after %s", ConfirmTimeout)}
+		}
+		return Decision{Allow: false, Reason: fmt.Sprintf("confirmation aborted: %v", err)}
+	}
+	if r == 'y' || r == 'Y' {
+		return Decision{Allow: true}
+	}
+	return Decision{Allow: false, Reason: fmt.Sprintf("rejected by remote holder (key %q)", r)}
+}

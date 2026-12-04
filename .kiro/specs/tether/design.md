@@ -41,7 +41,7 @@
 ## §0 模块结构与依赖方向
 
 ```
-github.com/aceaura/tether          (单一 Go module, go 1.25.5)
+github.com/aceaura/tether          (单一 Go module, go 1.26.0)
 │
 ├── cmd/
 │   ├── tether-agent/      main.go  flags.go  run.go  pairing.go  display.go
@@ -108,6 +108,8 @@ relay-lambda/handler ──▶ relay-lambda/store, internal/wire   (禁止 impor
 | `github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi` | `PostToConnection` | `relay-lambda/handler` |
 | `github.com/aws/aws-sdk-go-v2/service/sqs` | 兼容后端，在 `sqs` build tag 后 | `transport/sqs` |
 | `github.com/mark3labs/mcp-go` | MCP 适配 (v2) | `cmd/tether-mcp` |
+| `github.com/Microsoft/go-winio` | Windows 命名管道监听/拨号（DACL 限当前用户），标准库无此能力 | `daemon/sock_windows` |
+| `github.com/flynn/noise` | Noise_XXpsk3 握手状态机（v1 任务 13），libp2p 同款成熟实现 | `internal/crypto/noise.go` |
 
 标准库优先项：HKDF 用 `crypto/hkdf`（Go 1.24+ 已入标准库），X25519 用 `crypto/ecdh`，
 **不要**引入 `x/crypto/hkdf` 或 `x/crypto/curve25519`。
@@ -259,7 +261,7 @@ type Ctrl struct {
 | 标识符 | 签名 | 职责 |
 |---|---|---|
 | `shellMetachars` | `var *regexp.Regexp` | 匹配可串接或重定向的元字符，只读模式下命中即拒 |
-| `deniedSubstrings` | `var []string` | 白名单绕过黑名单；移植时把 `qcs-secret` 换成 `tether-secret`，并加 `.tether/` |
+| `deniedSubstrings` | `var []string` | 白名单绕过黑名单；移植时追加 `tether-secret` 与 `.tether/`，保留 `qcs-secret`（原 43 条测试用例要求拒它） |
 | `readOnlyPatterns` | `var []*regexp.Regexp` | 只读命令白名单的 5 条正则 |
 | `curlAllowedShort` / `curlAllowedLong` | `const string` / `var map[string]bool` | curl 的 flag 级白名单，挡住 `-o` 落盘 |
 | `checkCurlFlags` | `func checkCurlFlags(cmd string) error` | 逐 flag 校验 curl 调用 |
@@ -341,7 +343,7 @@ const (
     TypeHello   Type = "hello"    // agent → relay：登记配对槽
     TypeHelloOK Type = "hello_ok" // relay → agent：配对槽已建，附过期时间
     TypePair    Type = "pair"     // client → relay：用 pair_hash 请求撮合
-    TypePaired  Type = "paired"   // relay → 两端：sid、票据、对端公钥
+    TypePaired  Type = "paired"   // relay → 两端：sid、票据；client 另附 Noise msg1（pek）
     TypeResume  Type = "resume"   // 任一端 → relay：凭票据重绑连接
     TypeResumed Type = "resumed"  // relay → 该端：新票据，随后补投 OUTBOX
     TypeData    Type = "data"     // 双向：密文分片
@@ -349,6 +351,7 @@ const (
     TypePong    Type = "pong"     // 双向：保活应答
     TypeBye     Type = "bye"      // 双向：主动终结会话，附原因
     TypeErr     Type = "err"      // relay → 某端：带错误码
+    TypeHS      Type = "hs"       // 双向：Noise 握手消息（v1 任务 13，§4.5）
 )
 
 type Frame struct {
@@ -361,8 +364,8 @@ type Frame struct {
     Body  string `json:"b,omitempty"`     // base64(密文分片)
 
     PairHash string `json:"ph,omitempty"`
-    PubKey   string `json:"pk,omitempty"` // base64(X25519 公钥 32B)
-    PeerKey  string `json:"pek,omitempty"`
+    PubKey   string `json:"pk,omitempty"` // v2 起可选（MVP X25519 公钥遗留字段，relay 忽略）
+    PeerKey  string `json:"pek,omitempty"` // v2：paired 给 client 携带 base64(Noise msg1)；给 agent 不携带
     Ticket   string `json:"tk,omitempty"`
     Role     string `json:"role,omitempty"` // "agent" | "client"
     TTLSec   int64  `json:"ttl,omitempty"`
@@ -408,14 +411,23 @@ type Frame struct {
     hello 成功│      pair 成功│    resume 成功│
               ▼              ▼              ▼
         ┌──────────┐   ┌───────────────────────┐
-        │ pending  │   │        authed         │  允许: data | ping | bye
+        │ pending  │   │        authed         │  允许: data | hs | ping | bye | err
         │(等对端)  │   └───────────────────────┘
-        │允许:ping │           ▲
-        │     bye  │───────────┘ 对端 pair 到达
+        │允许:hs   │           ▲
+        │ ping bye │───────────┘ 对端 pair 到达
         └──────────┘
 ```
 
+> **v1（任务 13）**：`pending` 额外允许 `hs`（仅 agent 方向：pending 态只能由
+> hello 到达，故天然只有 agent 会发 `hs{seq:1}`）；`authed` 额外允许 `hs`
+> （seq 2/3 原样转发对端）。`hs` 是活体握手帧：对端不在时**丢弃、不入 OUTBOX**
+> （resume 不重跑握手），由端点握手超时兜底暴露。
+
 任何状态下收到不允许的帧类型，relay 回 `err{code:"unauthenticated"}` 并关闭连接。
+
+authed 态的 `err` 是**端点发起的反馈帧**（如重组超时 `reassembly_failed`，需求 3A.2）：
+relay 不解析其内容，原样转发给对端（与 `data` 同路，走 OUTBOX 暂存语义）。
+`pong` 只由 relay 对 `ping` 就地生成，端点不发 `pong`。
 
 ### §3.3 分片尺寸推导（必须写进代码注释）
 
@@ -546,6 +558,9 @@ agent                         relay                          client
 密钥确认是隐式的：若配对码不对，PSK 不同 → 会话密钥不同 → 第一条 `data` 解密失败 →
 回 `err{code:"handshake_failed"}` 并终结会话。relay 即使替换公钥也无 PSK，同样失败。
 
+> **v1（任务 13）**：上图的「两端各自 DerivePSK → DeriveSessionKey」一步被
+> Noise_XXpsk3 三消息握手替换，见 §4.5；其余时序（撮合、票据、caps 交互）不变。
+
 ### §4.4 `ticket.go`
 
 | 函数 | 签名 | 职责 |
@@ -555,6 +570,74 @@ agent                         relay                          client
 
 票据语义：**只能重新绑定连接，不能重建加密会话**。每次 `resume` 成功后 relay 换发新票据
 （一次性），防止票据重放。票据泄露的最坏后果是拒绝服务，不是明文泄露（需求 8.11）。
+
+### §4.5 v1 Noise 握手（任务 13）
+
+MVP 的「单轮 X25519 + PSK-HKDF」升级为 **Noise_XXpsk3**（`github.com/flynn/noise`，
+cipher suite：X25519 / ChaChaPoly / SHA256）。配对码派生的 PSK 在 msg3 混入，
+绑定防中间人；静态密钥在握手中交换并认证，获得身份隐藏与更强的前向安全。
+
+**为什么不能原位替换 `DeriveSessionKey`**：Noise 是多消息、基于 transcript 的
+握手，最终密钥无法表示为 `(priv, peerPub, psk, sid)` 的单轮函数。因此
+`handshake.go` 的 4 个函数**原样保留**（`DerivePSK`/`DeriveHMACSecret` 继续复用，
+`GenerateKeyPair`/`DeriveSessionKey` 供 sqs 兼容后端与既有测试），任务 3 的测试
+一行不改仍通过；新增 `noise.go` 承载握手状态机。
+
+`crypto/noise.go` API：
+
+| 函数 | 职责 |
+|---|---|
+| `NewNoiseHandshake(initiator bool, psk []byte, sid string) (*NoiseHandshake, error)` | 建 XXpsk3 状态机；prologue = `"tether-noise-v1\|" + sid`；静态密钥对内部生成 |
+| `(*NoiseHandshake).Write() ([]byte, error)` | 产出下一条握手消息 |
+| `(*NoiseHandshake).Read(msg []byte) error` | 消费对端消息；PSK/transcript 不符即失败 |
+| `(*NoiseHandshake).SessionKey(sid string) ([]byte, error)` | 握手完成后 `Split()` 得 c1/c2，`sessionKey = HKDF(ikm=c1\|\|c2, salt=sid, info="tether-session-v1")` |
+
+`sessionKey` 之后照旧走 `NewSession` / `DeriveHMACSecret`——§4.2 的 AEAD、nonce、
+AAD、跨重连计数器等语义**全部不变**。
+
+线路变化（`ProtocolVersion` 升为 2）：
+
+```
+agent                         relay                          client
+  │ ── hello{v:2,ph,ttl} ────▶ │  （不再携带 pk）                │
+  │ ◀── hello_ok{sid,exp} ──── │                                │
+  │  Noise 初始化(psk=DerivePSK(code,sid))，Write→msg1            │
+  │ ── hs{sid,seq:1,b:msg1} ─▶ │  pending 态允许 hs；暂存进 PAIR 槽 │
+  │                            │ ◀── pair{v:2,ph} ───────────────│（不再携带 pk）
+  │                            │  撮合：建 SESS、发票据、删 PAIR 槽
+  │ ◀── paired{sid,tk,role} ── ┬── paired{sid,tk,pek:msg1,role} ─▶│
+  │                            │              client 初始化 Noise，Read(msg1)，Write→msg2
+  │                            │ ◀── hs{sid,seq:2,b:msg2} ───────│（authed 态）
+  │ ◀── hs 转发 ─────────────── │                                │
+  │  Read(msg2)，Write→msg3    │                                │
+  │ ── hs{sid,seq:3,b:msg3} ─▶ │ ── 转发 ───────────────────────▶│ Read(msg3)
+  │  两端 SessionKey → NewSession，此后 data 照常                  │
+```
+
+relay 对 `hs` 只做两件事：pending 态（agent）暂存 msg1 进配对槽、随 paired 下发；
+authed 态原样转发给对端。relay 不解析 Noise 内容（需求 8.9 不变）。
+角色约定（实现注记）：XX 模式中发 msg1 的一方是 initiator，故 **agent =
+`NewNoiseHandshake(true,…)`（Write msg1 / Read msg2 / Write msg3），client =
+`NewNoiseHandshake(false,…)`（Read msg1 / Write msg2 / Read msg3）**。
+`hello`/`pair` 的 `pk` 字段放宽为可选；`hs` 的 `Validate` 要求 sid/seq(1..3)/b；
+`paired` 的 `Validate` 要求 sid/tk/role，`pek` 放宽为可选（仅 client 侧携带）。
+两端在 Noise 完成前不得收发 `data`（wss.Conn 的 ready 门已有，扩展为等 hs 完成：
+`Pair`/`Hello` 在返回 Conn 之前同步完成三次 hs 交换，Conn 存在即握手完成）。
+错误路径：`Read` 失败 → 发 `bye{reason:"handshake_failed"}` 并终结；
+配对码错误在 msg3 的 PSK 校验即暴露，不再依赖首条 data 解密失败。
+
+> **时序竞态（实现注记）**：agent 的 `hs{seq:1}` 与 client 的 `pair` 可能交错。
+> 若 msg1 在撮合**之后**才到达 relay，agent 连接已是 authed，relay 按 authed 规则
+> 把 `hs{seq:1}` 原样转发给 client；因此 client 接受 msg1 的两条等价路径：
+> `paired.pek` 或随后转发到达的 `hs{seq:1}`。若 `hs{seq:2/3}` 到达时对端已离线，
+> relay **丢弃并记日志**（不入 OUTBOX——resume 只重绑连接、不重跑握手），
+> 握手由端点的 ctx/读超时失败终结。
+
+涉及改动：`internal/crypto/noise.go`（新增）、`internal/wire/frame.go`（TypeHS、
+版本 2、Validate）、`internal/transport/wss/dial.go`+`conn.go`、
+`internal/transport/stub/stub.go`、`relay-lambda/handler/`（hs 路由与槽暂存）、
+`cmd/tether-relay/handlers.go`。任务 10 的握手相关测试随新时序更新（spec 明示允许），
+任务 3 的测试禁止改动。
 
 ---
 
@@ -827,6 +910,13 @@ try {
 > 这个问题。`try/catch` 包住编码设置，是因为 stdout 被重定向时没有控制台句柄，setter
 > 可能抛异常——抛了也不能让整条命令失败，此时退化为按代码页转码（§6.5）。
 
+> **cmd 必须走原始命令行**：cmd.exe 自己解析命令行，不认 Go `os/exec` 按 MSVCRT
+> 规则做的 `\"` 转义——脚本里一旦有引号（如 `echo x>>"C:\path\a.txt"`）就会被破坏。
+> 因此 Windows 上 `cmd` family 不用 argv 拼接，而是设置
+> `SysProcAttr.CmdLine = "\"<path>\" /d /s /c \"<script>\""`（`/s` 让 cmd 剥掉最外层
+> 引号、保留脚本内部引号）。`Build` 返回的 argv 表不变，仅供测试与其他平台语义参考；
+> 落点在 `run_windows.go` 的 `prepareCmdLine`。
+
 ### §6.3 注入的环境变量（`InjectEnv`）
 
 | 变量 | 值 | 目的 |
@@ -852,15 +942,19 @@ stdin 一律接空设备（`cmd.Stdin = nil`，Go 会接 `os.DevNull`）。
 | `run_windows.go` | `setProcAttr` | `func setProcAttr(c *exec.Cmd)` | 设 `CreationFlags: CREATE_NEW_PROCESS_GROUP` |
 | | `newJob` | `func newJob() (windows.Handle, error)` | 建 Job Object 并设 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` |
 | | `assignJob` | `func assignJob(job windows.Handle, pid int) error` | `OpenProcess` 后 `AssignProcessToJobObject` |
+| | `resumeAllThreads` | `func resumeAllThreads(pid int) error` | `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` 枚举该 PID 的线程，逐个 `OpenThread(THREAD_SUSPEND_RESUME)` + `ResumeThread` |
 | | `killTree` | `func killTree(job windows.Handle, c *exec.Cmd) error` | `TerminateJobObject`；job 不可用时回退 `taskkill /T /F /PID` |
 
-Windows 时序：`cmd.Start()` → `assignJob()`。
+Windows 时序：`cmd.Start()`（`CREATE_SUSPENDED`，主线程挂起）→ `assignJob()` →
+`resumeAllThreads()`。
 
-> **已知竞态（必须写进注释，v1 再消除）**：`Start()` 与 `assignJob()` 之间的微秒级窗口里
-> 派生出的孙进程不会进入 job，超时时不会被杀。彻底消除需要 `CREATE_SUSPENDED` 启动、
-> 用 `CreateToolhelp32Snapshot` 枚举该 PID 的线程并逐个 `ResumeThread`——Go 的 `os/exec`
-> 不暴露线程句柄，所以这段得自己写。MVP 接受这个窗口，v1 任务 15 消除它。
-> 另：Windows 8 以前不支持嵌套 job，`assignJob` 失败时必须回退 `taskkill`，不能直接报错。
+> **竞态已消除（v1 任务 15）**：子进程以 `CREATE_SUSPENDED` 启动，在 `assignJob`
+> 完成之前没有任何线程能运行，因此不可能派生出逃过 job 的孙进程；随后用
+> `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` 枚举该 PID 的线程并逐个
+> `ResumeThread`——Go 的 `os/exec` 不暴露线程句柄，所以这段自己写（`resumeAllThreads`）。
+> 失败路径：resume 失败必须杀掉已挂起的进程并返回错误，不能留下挂起僵尸。
+> 另：Windows 8 以前不支持嵌套 job，`assignJob` 失败时仍要 resume 线程（进程不能
+> 永远挂起），并回退 `taskkill`，不能直接报错。
 
 ### §6.5 `encoding.go` / `encoding_windows.go` — 代码页转码
 
@@ -921,6 +1015,7 @@ OSC      \x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 | `TestRunTimeoutKillsTree` | unix | `sh -c 'sleep 60 & wait'` 2 秒超时后，子进程在 1 秒内消失 |
 | `TestRunTimeoutKillsTree` | windows | `cmd /c start /b ping -t` 超时后 job 内进程全灭 |
 | `TestRunStdinClosed` | 全 | `cat` 立即返回而不挂起 |
+| `TestRunCmdQuotedRedirect` | windows | `echo x>>"<tmp>\out.txt"` 成功落盘（引号不被 `\"` 转义破坏） |
 | `TestValidateCwdMissing` | 全 | 不存在的目录返回错误 |
 
 ---
@@ -1034,7 +1129,7 @@ STOP
 
 | 条目 | `pk` | `sk` | 属性 | `exp` |
 |---|---|---|---|---|
-| 配对槽 | `PAIR#<pair_hash>` | `META` | `agent_conn` `agent_pub` `ttl_sec` `attempts`(N) | `now + PairCodeTTL` |
+| 配对槽 | `PAIR#<pair_hash>` | `META` | `agent_conn` `sid` `hs_msg1` `ttl_sec` `attempts`(N) | `now + PairCodeTTL` |
 | 会话 | `SESS#<sid>` | `META` | `agent_conn` `client_conn` `tk_agent_hash` `tk_client_hash` `state` `created`(N) | `now + ttl + SessionGrace` |
 | 暂存分片 | `SESS#<sid>` | `OUTBOX#<role>#<ts_ms:013d>#<mid>#<seq:06d>` | `frame`(S, 完整帧 JSON) | `now + OutboxTTL` |
 | 连接 | `CONN#<connId>` | `META` | `sid` `role` `state`(new/pending/authed) `pair_hash` | 建连时 `now + ConnAuthWindow`；鉴权后续期到会话 exp |
@@ -1044,6 +1139,11 @@ STOP
 
 `OUTBOX#` 的 `sk` 用零填充的毫秒时间戳 + `mid` + 六位零填充 `seq`，保证**字典序等于
 投递顺序**，`Query` 时 `ScanIndexForward=true` 即按序取出。
+
+> **溢出降级（任务 18）**：`OUTBOX` 以每会话 `OutboxMaxItems` 条为硬界。`Enqueue` 超界时
+> **跨角色丢弃最旧分片**（排序键最小者）为新帧腾位，并记一条结构化日志（只含
+> `sid`/`role`/条数，绝不含帧内容），**不向发送方返错**。被丢分片由接收端的重组超时
+> （`reassembly_failed`）兜底暴露；无界增长不可接受。
 
 > **TTL 只是卫生措施，不是安全计时器**。DynamoDB 的 TTL 删除是最终一致的，可能延迟数十
 > 分钟。鉴权窗口（需求 8.8）必须由 `handleDefault` 显式检查 `CONN#.state` 来执行，绝不
@@ -1056,21 +1156,22 @@ STOP
 | `store.go` | `New` | `func New(cfg aws.Config, table string) *Store` | 构造 DynamoDB 客户端包装 |
 | `keys.go` | `PairPK` `SessPK` `ConnPK` `RLPK` | `func(string) string` | 生成各类主键字符串，集中避免拼错前缀 |
 | | `OutboxSK` | `func OutboxSK(role string, ts time.Time, mid string, seq int) string` | 生成有序的暂存排序键 |
-| `pair.go` | `(*Store).CreatePair` | `func (s *Store) CreatePair(ctx, pairHash, agentConn, agentPub string, ttlSec int64) error` | 条件写 `attribute_not_exists(pk)`；冲突返回 `ErrPairExists` |
+| `pair.go` | `(*Store).CreatePair` | `func (s *Store) CreatePair(ctx, pairHash, agentConn, sid string, ttlSec int64) error` | 条件写 `attribute_not_exists(pk)`；冲突返回 `ErrPairExists`。v2：sid 在 hello 时生成并存槽（Noise prologue 需要它），不再存公钥 |
+| | `(*Store).SetPairHS` | `func (s *Store) SetPairHS(ctx, pairHash, msg1 string) error` | v2：pending 态把 agent 的 `hs{seq:1}` 载荷暂存进槽；槽不存在返回 `ErrPairNotFound` |
 | | `(*Store).ClaimPair` | `func (s *Store) ClaimPair(ctx, pairHash string) (PairItem, error)` | 取配对槽并原子自增 `attempts`，超 `PairMaxAttempts` 返回 `ErrPairLocked` |
 | | `(*Store).DeletePair` | `func (s *Store) DeletePair(ctx, pairHash string) error` | 配对成功后删除槽位，使码一次性 |
 | `session.go` | `(*Store).CreateSession` | `func (s *Store) CreateSession(ctx, si SessionItem) error` | 写入会话记录（含两张票据哈希） |
 | | `(*Store).GetSession` | `func (s *Store) GetSession(ctx, sid string) (SessionItem, error)` | 读会话；不存在返回 `ErrNoSession` |
 | | `(*Store).RebindConn` | `func (s *Store) RebindConn(ctx, sid, role, connID, newTicketHash string) error` | `resume` 时换连接 id 与票据哈希，条件为旧票据哈希匹配 |
 | | `(*Store).MarkDetached` | `func (s *Store) MarkDetached(ctx, sid, role string) error` | `$disconnect` 时清该角色连接并置 state |
-| | `(*Store).CloseSession` | `func (s *Store) CloseSession(ctx, sid string) error` | 删会话与其全部暂存分片 |
+| | `(*Store).CloseSession` | `func (s *Store) CloseSession(ctx, sid string) error` | 删会话与其全部暂存分片；幂等——重复执行不报错、只触碰 `SESS#<sid>` 分区（容忍 not-found） |
 | `conn.go` | `(*Store).PutConn` | `func (s *Store) PutConn(ctx, connID string, ttl time.Duration) error` | `$connect` 建待鉴权连接记录 |
 | | `(*Store).GetConn` | `func (s *Store) GetConn(ctx, connID string) (ConnItem, error)` | `$default` 的第一步，拿连接状态 |
 | | `(*Store).AuthConn` | `func (s *Store) AuthConn(ctx, connID, sid, role string, exp int64) error` | 置 `state=authed` 并续期 |
 | | `(*Store).DeleteConn` | `func (s *Store) DeleteConn(ctx, connID string) error` | `$disconnect` 清理 |
-| `outbox.go` | `(*Store).Enqueue` | `func (s *Store) Enqueue(ctx, sid, role string, f wire.Frame) error` | 对端不可达时暂存一帧；超 `OutboxMaxItems` 返错 |
-| | `(*Store).Drain` | `func (s *Store) Drain(ctx, sid, role string) ([]wire.Frame, error)` | 按序取出该角色的全部暂存帧 |
-| | `(*Store).DeleteDrained` | `func (s *Store) DeleteDrained(ctx, sid string, sks []string) error` | 投递成功后批量删（`BatchWriteItem`，每批 25） |
+| `outbox.go` | `(*Store).Enqueue` | `func (s *Store) Enqueue(ctx, sid, role string, f wire.Frame) error` | 对端不可达时暂存一帧；超 `OutboxMaxItems` 跨角色丢弃最旧并记日志（§8.2 溢出降级） |
+| | `(*Store).Drain` | `func (s *Store) Drain(ctx, sid, role string) ([]wire.Frame, []string, error)` | 按序取出该角色的全部暂存帧，连同排序键供精确删除；部分投递失败时未投递分片留在 `OUTBOX` 可重投 |
+| | `(*Store).DeleteDrained` | `func (s *Store) DeleteDrained(ctx, sid string, sks []string) error` | 投递成功后批量删（`BatchWriteItem`，每批 25）；容忍 not-found |
 | `ratelimit.go` | `(*Store).Hit` | `func (s *Store) Hit(ctx, ip, kind string, max int) error` | 原子自增并判上限，超限返回 `ErrRateLimited` |
 
 ### §8.4 `relay-lambda/handler` — 处理层
@@ -1082,8 +1183,9 @@ STOP
 | `connect.go` | `handleConnect` | 同签名 | 建 `CONN#`，`HELLO` 维度限流，返回 200 |
 | `disconnect.go` | `handleDisconnect` | 同签名 | `MarkDetached` + `DeleteConn` |
 | `defaultroute.go` | `handleDefault` | 同签名 | 解帧 → 取 `CONN#` → 按状态机校验帧类型合法 → 分派下列处理器 |
-| | `onHello` | `func onHello(ctx, s *Store, c Caller, f wire.Frame) error` | 校验版本 → `CreatePair` → 回 `hello_ok`；冲突回 `pair_collision` |
-| | `onPair` | `func onPair(ctx, s *Store, c Caller, f wire.Frame) error` | IP 限流 → `ClaimPair` → 生成 sid 与两张票据 → `CreateSession` → `DeletePair` → 向两端各发 `paired` |
+| | `onHello` | `func onHello(ctx, s *Store, c Caller, f wire.Frame) error` | 校验版本 → 生成 sid → `CreatePair` → 回 `hello_ok{sid,exp}`；冲突回 `pair_collision` |
+| | `onPair` | `func onPair(ctx, s *Store, c Caller, f wire.Frame) error` | IP 限流 → `ClaimPair` → 用槽里的 sid 与两张新票据 → `CreateSession` → `DeletePair` → 向两端各发 `paired`（client 侧附 `pek=hs_msg1`） |
+| | `onHS` | `func onHS(ctx, r *Router, c Caller, f wire.Frame) error` | v2：pending（agent）`hs{seq:1}` → `SetPairHS` 暂存；authed → 原样转发对端，对端不在则丢弃记日志（不入 OUTBOX） |
 | | `onResume` | `func onResume(ctx, s *Store, c Caller, f wire.Frame) error` | 校验票据哈希 → `RebindConn` 换新票据 → 回 `resumed` → 补投 `OUTBOX` |
 | | `onData` | `func onData(ctx, s *Store, c Caller, f wire.Frame) error` | 查对端连接 → 转发；`GoneException` 则 `Enqueue` |
 | | `onPing` | `func onPing(ctx, c Caller) error` | 回 `pong`，不触碰存储 |
@@ -1203,15 +1305,18 @@ Windows 不需要锁文件：命名管道创建本身是原子的，第二个守
 
 | 文件 | 函数 | 签名 | 职责 |
 |---|---|---|---|
-| `sock_unix.go` | `Endpoint` | `func Endpoint() string` | `$XDG_RUNTIME_DIR/tether/tetherd.sock`，缺失时 `~/.tether/tetherd.sock` |
-| | `Listen` | `func Listen() (net.Listener, error)` | 建父目录 `0700`、清理陈旧 socket 文件、监听并 `chmod 0600` |
+| `sock_unix.go` | `Endpoint` | `func Endpoint() string` | `TETHER_HOME` 设置时用 `$TETHER_HOME/tetherd.sock`（测试重定向）；否则 `$XDG_RUNTIME_DIR/tether/tetherd.sock`，缺失时 `~/.tether/tetherd.sock` |
+| | `Listen` | `func Listen() (net.Listener, error)` | 建父目录 `0700`、清理陈旧 socket 文件、监听并 `chmod 0600`；已有活 socket 时报错而非抢占 |
 | | `Dial` | `func Dial(ctx context.Context) (net.Conn, error)` | 连 Unix socket |
-| `sock_windows.go` | `Endpoint` | `func Endpoint() string` | `daemon.PipePrefix + 当前用户 SID` |
-| | `Listen` | `func Listen() (net.Listener, error)` | 建命名管道，DACL 仅授予当前用户 SID |
+| `sock_windows.go` | `Endpoint` | `func Endpoint() string` | `daemon.PipePrefix + 当前用户 SID`；`TETHER_HOME` 设置时再追加其 SHA256 前 4 字节十六进制后缀，隔离测试 daemon（生产 `TETHER_HOME` 未设时即 `PipePrefix + SID`） |
+| | `Listen` | `func Listen() (net.Listener, error)` | 建命名管道，DACL 仅授予当前用户 SID；创建原子（`FILE_FLAG_FIRST_PIPE_INSTANCE`），第二个 daemon 创建失败即退出 |
 | | `Dial` | `func Dial(ctx context.Context) (net.Conn, error)` | 连命名管道 |
 
 > 鉴权只靠文件系统权限/管道 DACL。**同一用户的任何进程都能使用会话池**——这与用户自己的
 > shell 同级信任。必须在 `SKILL.md` 与 README 写明（需求 11A.3），不得宣称更强隔离。
+>
+> `acquireLock`（Unix `flock`）与 `detachAttr`（Unix `Setsid` / Windows `DETACHED_PROCESS`）
+> 是平台相关辅助函数，分别置于 `sock_unix.go` / `sock_windows.go`，由 `launch.go` 调用。
 
 ### §9.3 `rpc.go` — 本地 IPC 协议
 
@@ -1247,6 +1352,8 @@ type RPCError struct {
 | `exec` | `{target, cmd, shell?, cwd?, timeout?, client?, no_wait?}` | `proto.Result` | 排队并执行一条命令 |
 | `disconnect` | `{target?, all?}` | `{closed:[name]}` | 关会话并从池中移除 |
 | `shutdown` | — | `{}` | 关全部会话后退出守护进程 |
+| `hold` | `{target, client, ttl_sec?}` | `{token, expires_at}` | v1 任务 19：排他锁，见 §9.7 |
+| `release` | `{target, token?, client?}` | `{released:bool}` | v1 任务 19：解锁，见 §9.7 |
 
 | 函数 | 签名 | 职责 |
 |---|---|---|
@@ -1291,7 +1398,7 @@ target 解析优先级在 CLI 侧实现（`--target` > `TETHER_TARGET` > 唯一�
 | 文件 | 函数 | 签名 | 职责 |
 |---|---|---|---|
 | `session.go` | `Connect` | `func Connect(ctx context.Context, opt ConnectOptions) (*Session, error)` | 完成配对握手、取能力清单、构造会话对象 |
-| | `(*Session).Exec` | `func (s *Session) Exec(ctx context.Context, c proto.Command) (proto.Result, error)` | 入队 → 发命令 → 等同 `ID` 的结果（移植 `waitResult` 的关联逻辑） |
+| | `(*Session).Exec` | `func (s *Session) Exec(ctx context.Context, c proto.Command, noWait bool) (proto.Result, error)` | 入队 → 发命令 → 等同 `ID` 的结果（移植 `waitResult` 的关联逻辑）；`noWait` 忙则立即 `ErrBusy` |
 | | `(*Session).Status` | `func (s *Session) Status() SessionInfo` | 按 `StaleAfter` 判定 ONLINE/STALE/OFFLINE（移植 qcs-bridge 阈值） |
 | | `(*Session).Caps` | `func (s *Session) Caps() caps.Capabilities` | 返回缓存的能力清单 |
 | | `(*Session).recvLoop` | `func (s *Session) recvLoop()` | 分发入站消息：结果按 `ID` 唤醒等待者，心跳更新时间戳，`bye` 置离线 |
@@ -1324,6 +1431,41 @@ agent 侧的单并发检查（需求 5.7）保留为纵深防御——守护进�
 | `TestIdleShutdown` | 注入短 `IdleShutdown`，断言空池后守护进程自行退出 |
 | `TestSocketPermissions` | unix：断言 socket 文件为 `0600`、父目录 `0700` |
 | `TestConcurrentLaunchSingleDaemon` | 并发跑 10 个 `Ensure`，断言只起了一个守护进程 |
+
+> 测试落点：`TestDeriveName`/`TestUniquify` 在 `naming_test.go`，`TestQueueSerializes`/
+> `TestQueueNoWaitBusy`/`TestQueueFull` 在 `queue_test.go`（队列层已覆盖串行化/忙/满语义）；
+> `daemon_test.go` 覆盖其余用例，并另加 `TestSessionExecSerializes` 在会话 exec 全链路验证
+> 串行化（5 条并发命令均不被 agent 单并发闸拒绝）。`TestConcurrentLaunchSingleDaemon` 统计
+> 成功绑定端点的 daemon 数（`Options.OnReady` 回调），Windows 管道原子性下落败者不计入。
+
+### §9.7 harness 排他锁（v1 任务 19）
+
+让一个 harness 独占某 target 做多步操作。锁是**本地协作性的**（同机 harness 之间），
+不是安全边界——远端侧配对独占不变。
+
+- `Session` 增加 `hold *Hold`：`Hold{Client, Token, Expires time.Time}`。
+  `Token` 为 16 字节随机 hex；`HoldDefaultTTL = 5m`，`HoldMaxTTL = 1h`
+  （入常量契约表，落 `daemon` 包）。
+- `hold` RPC：`ttl_sec` 缺省或 ≤0 用 `HoldDefaultTTL`，超过 `HoldMaxTTL` 截断为
+  `HoldMaxTTL`（与 exec timeout 的截断语义一致）；`expires_at` 为 RFC3339。
+  已有**未过期**且 client 不同的锁 → `RPCError{code:"held"}`；
+  同 client 重复 hold 视为续期（换新 token 与新过期时间）。过期锁自动失效。
+- `exec` 在 `queue.Acquire` **之前**检查锁：存在有效锁且 `client` 与锁的
+  `Client` 不同 → `RPCError{code:"held", message:"target <name> held by <client> until <RFC3339>"}`。
+  CLI 对 `held` 用退出码 `9`（与 busy/queue_full 同族，harness 据码分流不变）。
+  持锁 client 自己的 exec 照常排队。`no_wait` 语义不变。
+- `release` RPC：token 匹配，或 client 与锁的 Client 相同（持锁者免 token）→
+  清锁返回 `{released:true}`；无锁或都不匹配 → `{released:false}`（不报错，幂等）。
+- `disconnect`/会话关闭顺带清锁。锁不持久化，守护进程重启即消失。
+- CLI：`tether hold --target X [--ttl 5m]`（打印 token 与过期时间；client 取
+  `clientID()`）、`tether release --target X [--token T]`。`ls` 输出对持锁会话
+  追加 `held-by=<client>` 列值（`--json` 含 `held_by`/`hold_expires_at` 字段，
+  即 `SessionInfo` 增补这两个 omitempty 字段；`hold_expires_at` 为 RFC3339）。
+
+测试（追加进 daemon_test.go）：`TestHoldBlocksOtherClient`（A hold 后 B exec 得
+`held`、A exec 正常）、`TestHoldExpiry`（注入短 TTL，过期后 B 可执行）、
+`TestReleaseIdempotent`（重复 release 与无锁 release 均 `released:false` 不报错）、
+`TestHoldRenewSameClient`（同 client 二次 hold 续期且旧 token 失效）。
 
 ---
 
@@ -1381,7 +1523,7 @@ type Agent struct {
 | | `(*Agent).sendHeartbeat` | `func (a *Agent) sendHeartbeat(ctx context.Context)` | 组装并签名 `Heartbeat`，失败只记日志不中断 |
 | `lifecycle.go` | `(*Agent).lifecycleLoop` | `func (a *Agent) lifecycleLoop(ctx context.Context) string` | 同时盯 TTL、空闲、信号；返回退出原因字符串 |
 | | `(*Agent).touchIdle` | `func (a *Agent) touchIdle()` | 每次执行完命令重置空闲计时 |
-| | `(*Agent).cleanup` | `func (a *Agent) cleanup()` | 发 `bye{reason}`、删 `~/.tether/session/`、保留审计日志（需求 2.4） |
+| | `(*Agent).cleanup` | `func (a *Agent) cleanup()` | 发 `bye{reason}`、删 `~/.tether/sessions/`、保留审计日志（需求 2.4） |
 
 状态心跳（60 秒，带 uptime/host/ttl）与保活 `ping`（4 分钟，防空闲断连）是**两件独立的事**，
 不得合并（需求 9.2）。
@@ -1570,8 +1712,9 @@ CI 约定：Windows 专属与 Unix 专属测试用 `runtime.GOOS` 或构建标�
 |---|---|---|---|
 | Windows | 中文/日文代码页乱码 | OEM→UTF-8 转码 + PowerShell 强制 UTF-8 | §6.5 |
 | Windows | `-Command` 引号转义不可靠 | 改用 `-EncodedCommand` | §6.2 |
+| Windows | cmd.exe 不认 Go argv 的 `\"` 转义 | `SysProcAttr.CmdLine` 原始命令行 + `/s` | §6.2 |
 | Windows | 进程树残留 | Job Object `KILL_ON_JOB_CLOSE` | §6.4 |
-| Windows | `Start()`→`assignJob()` 竞态 | MVP 接受，v1 用 `CREATE_SUSPENDED` 消除 | §6.4 |
+| Windows | `Start()`→`assignJob()` 竞态 | 已消除（v1 任务 15）：`CREATE_SUSPENDED` 启动 → `assignJob` → 逐线程 `ResumeThread` | §6.4 |
 | Windows | Win8 前不支持嵌套 job | 回退 `taskkill /T /F` | §6.4 |
 | Windows | `wsl -l -q` 输出是 UTF-16LE | 显式解码 | §5.2 |
 | Windows | 杀软误报一行下载的远控 | 发布做代码签名；文档提示 | §14 |

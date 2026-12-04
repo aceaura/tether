@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Build all release artifacts: 6 targets x 3 binaries + relay Lambda + SHA256SUMS.
+#   bash infra/build.sh v0.1.0
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION="${1:-dev}"
+LDFLAGS="-s -w -X github.com/aceaura/tether/internal/version.Version=${VERSION}"
+DIST=dist
+mkdir -p "$DIST"
+
+build_matrix() {
+  local targets=(
+    windows/amd64 windows/arm64
+    darwin/amd64 darwin/arm64
+    linux/amd64 linux/arm64
+  )
+  local bins=(tether-agent tetherd tether)
+  for t in "${targets[@]}"; do
+    local os="${t%/*}" arch="${t#*/}"
+    for b in "${bins[@]}"; do
+      local out="$DIST/${b}-${os}-${arch}"
+      [ "$os" = windows ] && out="${out}.exe"
+      echo "building $out"
+      CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+        go build -trimpath -ldflags "$LDFLAGS" -o "$out" "./cmd/${b}"
+    done
+  done
+}
+
+build_lambda() {
+  echo "building relay lambda (linux/arm64, provided.al2023)"
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+    go build -trimpath -ldflags "$LDFLAGS" -o "$DIST/bootstrap" ./relay-lambda/handler
+  (cd "$DIST" && {
+    if command -v zip >/dev/null 2>&1; then
+      zip -q relay-lambda.zip bootstrap
+    else
+      # Git Bash on Windows has no zip; Compress-Archive produces a standard zip.
+      powershell -NoProfile -Command "Compress-Archive -Path bootstrap -DestinationPath relay-lambda.zip -Force"
+    fi
+    rm bootstrap
+  })
+}
+
+checksums() {
+  (cd "$DIST" && sha256sum ./* > SHA256SUMS)
+  echo "[ok] $DIST/SHA256SUMS"
+}
+
+build_matrix
+build_lambda
+checksums

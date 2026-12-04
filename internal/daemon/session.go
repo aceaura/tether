@@ -1,0 +1,357 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/aceaura/tether/internal/caps"
+	"github.com/aceaura/tether/internal/config"
+	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/transport"
+	"github.com/aceaura/tether/internal/transport/wss"
+	"github.com/aceaura/tether/internal/wire"
+)
+
+// capsWaitTimeout bounds the wait for the agent's capabilities manifest after
+// pairing (requirement 4.1: the agent reports within 2s; allow slack).
+const capsWaitTimeout = 10 * time.Second
+
+// ConnectOptions configures a new session pairing.
+type ConnectOptions struct {
+	Code  string      // pair code as shown by the agent
+	Name  string      // desired local alias; "" derives from remote hostname
+	Relay string      // relay URL or tether1 token; "" uses configured default
+	WSS   wss.Options // transport tunables (tests inject short backoff)
+}
+
+// Session is one paired remote held by the daemon: it owns the transport,
+// session keys, nonce counters, cached capabilities and heartbeat, and
+// serializes commands through a per-session FIFO queue (requirement 11A.1).
+type Session struct {
+	tr     transport.Transport
+	sid    string
+	secret string
+	name   string
+	queue  *Queue
+
+	recvCtx    context.Context
+	recvCancel context.CancelFunc
+	done       chan struct{}
+	closeOnce  sync.Once
+	capsReady  chan struct{}
+	capsOnce   sync.Once
+	createdAt  time.Time
+
+	mu       sync.Mutex
+	caps     caps.Capabilities
+	lastHB   time.Time
+	uptimeS  int64
+	ttlLeftS int64
+	closed   bool
+	closeWhy string
+	hold     *Hold // exclusive harness lock (design §9.7); guarded by mu
+	waiters  map[string]chan proto.Result
+}
+
+// Connect pairs with the agent over the relay, fetches the capabilities
+// manifest and constructs the session object (design §9.5).
+func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
+	relay := opt.Relay
+	if relay == "" {
+		f, err := config.Load()
+		if err != nil {
+			return nil, &RPCError{Code: CodeConfig, Message: err.Error()}
+		}
+		relay = f.Get("TETHER_RELAY_URL")
+	}
+	u, err := config.ParseRelayURL(relay)
+	if err != nil {
+		return nil, &RPCError{Code: CodeConfig, Message: err.Error()}
+	}
+	conn, info, err := pairWithRetry(ctx, u, opt)
+	if err != nil {
+		return nil, err
+	}
+	rctx, cancel := context.WithCancel(context.Background())
+	s := &Session{
+		tr:         conn,
+		sid:        info.Sid,
+		secret:     info.Session.HMACSecret(),
+		name:       opt.Name,
+		queue:      NewQueue(MaxQueueDepth),
+		recvCtx:    rctx,
+		recvCancel: cancel,
+		done:       make(chan struct{}),
+		capsReady:  make(chan struct{}),
+		createdAt:  time.Now(),
+		waiters:    make(map[string]chan proto.Result),
+	}
+	go s.recvLoop()
+
+	if err := s.requestCaps(ctx); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if s.name == "" {
+		s.name = DeriveName(s.Caps().Hostname)
+	}
+	return s, nil
+}
+
+// pairRetryWindow bounds retries on pair_not_found: the agent prints its pair
+// code before its hello registers with the relay, so a fast client can race
+// ahead of the slot (tasks.md 任务 12 e2e note). Other errors fail immediately.
+const (
+	pairRetryWindow   = 10 * time.Second
+	pairRetryInterval = 200 * time.Millisecond
+)
+
+func pairWithRetry(ctx context.Context, u string, opt ConnectOptions) (*wss.Conn, wss.PairedInfo, error) {
+	deadline := time.Now().Add(pairRetryWindow)
+	for {
+		conn, info, err := wss.Pair(ctx, wss.PairOptions{URL: u, Code: opt.Code, Options: opt.WSS})
+		if err == nil {
+			return conn, info, nil
+		}
+		var fe *wss.FrameError
+		if !errors.As(err, &fe) || fe.Code != wire.CodePairNotFound || time.Now().After(deadline) {
+			return nil, wss.PairedInfo{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, wss.PairedInfo{}, ctx.Err()
+		case <-time.After(pairRetryInterval):
+		}
+	}
+}
+
+// requestCaps sends a signed caps_request ctrl and waits for the manifest.
+func (s *Session) requestCaps(ctx context.Context) error {
+	ctrl := proto.Ctrl{ID: proto.NewID(), TS: time.Now().Unix(), Type: "caps_request"}
+	proto.SignCtrl(s.secret, &ctrl)
+	body, err := json.Marshal(ctrl)
+	if err != nil {
+		return err
+	}
+	if err := s.tr.Send(ctx, transport.Envelope{Kind: transport.KindCtrl, Body: body}); err != nil {
+		return err
+	}
+	tctx, cancel := context.WithTimeout(ctx, capsWaitTimeout)
+	defer cancel()
+	select {
+	case <-s.capsReady:
+		return nil
+	case <-s.done:
+		return fmt.Errorf("%w: session closed before capabilities arrived", transport.ErrClosed)
+	case <-tctx.Done():
+		return fmt.Errorf("timed out waiting for capabilities manifest")
+	}
+}
+
+// Exec enqueues a command, sends it and waits for the result correlated by ID
+// (ported from qcs-bridge waitResult). noWait fails fast with ErrBusy when the
+// session is busy (requirement 11B.3).
+func (s *Session) Exec(ctx context.Context, c proto.Command, noWait bool) (proto.Result, error) {
+	if c.Timeout <= 0 {
+		c.Timeout = proto.DefaultCmdTimeout
+	}
+	if c.Timeout > proto.MaxCmdTimeout {
+		c.Timeout = proto.MaxCmdTimeout
+	}
+	c.ID = proto.NewID()
+	c.TS = time.Now().Unix()
+	proto.SignCommand(s.secret, &c)
+
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second+ResultWaitBuffer)
+	defer cancel()
+
+	// Exclusive-hold gate runs before queue.Acquire (design §9.7): a live
+	// hold owned by another client fails fast with code "held".
+	if err := s.checkHold(c.Client); err != nil {
+		return proto.Result{}, err
+	}
+
+	release, err := s.queue.Acquire(waitCtx, noWait)
+	if err != nil {
+		return proto.Result{}, err
+	}
+	defer release()
+
+	ch := make(chan proto.Result, 1)
+	s.mu.Lock()
+	s.waiters[c.ID] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.waiters, c.ID)
+		s.mu.Unlock()
+	}()
+
+	body, err := json.Marshal(c)
+	if err != nil {
+		return proto.Result{}, err
+	}
+	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindCmd, Body: body}); err != nil {
+		return proto.Result{}, err
+	}
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-s.done:
+		return proto.Result{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
+	case <-waitCtx.Done():
+		return proto.Result{}, fmt.Errorf("timed out waiting for result of command %s (agent offline? run status)", c.ID)
+	}
+}
+
+// recvLoop dispatches inbound messages: results wake the matching waiter,
+// heartbeats refresh freshness, ctrl caps fills the manifest and bye marks the
+// session closed (design §9.5).
+func (s *Session) recvLoop() {
+	defer close(s.done)
+	for {
+		e, err := s.tr.Recv(s.recvCtx)
+		if err != nil {
+			s.markClosed("transport closed")
+			return
+		}
+		switch e.Kind {
+		case transport.KindRes:
+			var r proto.Result
+			if json.Unmarshal(e.Body, &r) != nil || !proto.VerifyResult(s.secret, r) {
+				continue
+			}
+			s.mu.Lock()
+			ch := s.waiters[r.ID]
+			s.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- r:
+				default:
+				}
+			}
+		case transport.KindHB:
+			var h proto.Heartbeat
+			if json.Unmarshal(e.Body, &h) != nil || !proto.VerifyHeartbeat(s.secret, h) {
+				continue
+			}
+			s.mu.Lock()
+			s.lastHB = time.Now()
+			s.uptimeS = h.UptimeS
+			s.ttlLeftS = h.TTLLeftS
+			s.mu.Unlock()
+		case transport.KindCtrl:
+			var ctrl proto.Ctrl
+			if json.Unmarshal(e.Body, &ctrl) != nil || proto.VerifyCtrl(s.secret, ctrl) != nil {
+				continue
+			}
+			switch ctrl.Type {
+			case "caps":
+				var c caps.Capabilities
+				if json.Unmarshal(ctrl.Data, &c) == nil {
+					s.mu.Lock()
+					s.caps = c
+					s.ttlLeftS = c.TTLLeftS
+					s.mu.Unlock()
+					s.capsOnce.Do(func() { close(s.capsReady) })
+				}
+			case "bye":
+				s.markClosed("peer sent bye")
+				return
+			}
+		}
+	}
+}
+
+func (s *Session) markClosed(reason string) {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		s.closeWhy = reason
+	}
+	s.hold = nil // session close clears the hold (design §9.7)
+	s.mu.Unlock()
+}
+
+// Status returns the session summary with ONLINE/STALE/OFFLINE judged against
+// StaleAfter (ported from qcs-bridge, design §9.5).
+func (s *Session) Status() SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := "ONLINE"
+	switch {
+	case s.closed:
+		state = "OFFLINE"
+	case !s.lastHB.IsZero() && time.Since(s.lastHB) > StaleAfter:
+		state = "STALE"
+	}
+	ttl := s.ttlLeftS
+	if ttl == 0 {
+		ttl = s.caps.TTLLeftS
+	}
+	var heldBy, holdExpires string
+	if h := s.holdLocked(); h != nil {
+		heldBy = h.Client
+		holdExpires = h.Expires.UTC().Format(time.RFC3339)
+	}
+	return SessionInfo{
+		Name:             s.name,
+		SID:              s.sid,
+		OS:               s.caps.OS,
+		Arch:             s.caps.Arch,
+		Policy:           s.caps.Policy,
+		State:            state,
+		ShellDefault:     s.caps.ShellDefault,
+		ShellRecommended: s.caps.ShellRecommended,
+		TTLLeftS:         ttl,
+		QueueDepth:       s.queue.Depth(),
+		CreatedAt:        s.createdAt.Unix(),
+		HeldBy:           heldBy,
+		HoldExpiresAt:    holdExpires,
+	}
+}
+
+// statusReport is the status RPC result shape (design §9.3).
+func (s *Session) statusReport() map[string]any {
+	s.mu.Lock()
+	var ageMS int64
+	if !s.lastHB.IsZero() {
+		ageMS = time.Since(s.lastHB).Milliseconds()
+	}
+	up, ttl := s.uptimeS, s.ttlLeftS
+	s.mu.Unlock()
+	return map[string]any{
+		"state":          s.Status().State,
+		"last_hb_age_ms": ageMS,
+		"uptime_sec":     up,
+		"ttl_left_sec":   ttl,
+	}
+}
+
+// Caps returns the cached capabilities manifest.
+func (s *Session) Caps() caps.Capabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.caps
+}
+
+// Close sends bye, closes the transport and destroys the session keys.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		ctrl := proto.Ctrl{ID: proto.NewID(), TS: time.Now().Unix(), Type: "bye"}
+		proto.SignCtrl(s.secret, &ctrl)
+		if body, err := json.Marshal(ctrl); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = s.tr.Send(ctx, transport.Envelope{Kind: transport.KindCtrl, Body: body})
+			cancel()
+		}
+		_ = s.tr.Close()
+		s.markClosed("closed by client")
+		s.recvCancel()
+	})
+	return nil
+}

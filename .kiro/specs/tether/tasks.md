@@ -20,13 +20,14 @@
 
 ### 任务 1：仓库骨架与版本
 
-- [ ] 1.1 建 `go.mod`（module `github.com/aceaura/tether`，go 1.25.5），按 `design.md §0`
+- [x] 1.1 建 `go.mod`（module `github.com/aceaura/tether`，go 1.26.0——固定的
+      依赖版本 go-winio v0.6.4 / x/crypto v0.59.0 等要求 ≥1.26，原 1.25.5 不可行），按 `design.md §0`
       的三方依赖表 `go get` 全部直接依赖并固定版本。
-- [ ] 1.2 建 `design.md §0` 的完整目录树，每个包放一个带包注释的占位文件。
-- [ ] 1.3 `internal/version/version.go`：`var Version = "dev"`，供 `-ldflags -X` 覆盖。
-- [ ] 1.4 `internal/config/paths.go`：`Home` `ConfigPath` `AuditPath` `SessionDir`
+- [x] 1.2 建 `design.md §0` 的完整目录树，每个包放一个带包注释的占位文件。
+- [x] 1.3 `internal/version/version.go`：`var Version = "dev"`，供 `-ldflags -X` 覆盖。
+- [x] 1.4 `internal/config/paths.go`：`Home` `ConfigPath` `AuditPath` `SessionDir`
       `LockPath` `DaemonLogPath`。**路径只能从这里来**，其它包禁止自行拼接。
-- [ ] 1.5 `.github/workflows/ci.yml`：`ubuntu-latest` + `windows-latest` 跑
+- [x] 1.5 `.github/workflows/ci.yml`：`ubuntu-latest` + `windows-latest` 跑
       `go vet ./...` 与 `go test ./...`。
 
 测试：`internal/config/paths_test.go` — `TestHomeRespectsEnv`（设 `TETHER_HOME` 后全部
@@ -40,18 +41,19 @@
 
 依赖：任务 1
 
-- [ ] 2.1 `internal/proto/proto.go`：移植 `NewID` `Sign` `checkSig`，加 `Command`
+- [x] 2.1 `internal/proto/proto.go`：移植 `NewID` `Sign` `checkSig`，加 `Command`
       `Result` `Heartbeat` `Ctrl` 四个结构（字段见 `design.md §2`）。
-- [ ] 2.2 实现 `commandPayload` `resultPayload` `heartbeatPayload` `ctrlPayload`，
+- [x] 2.2 实现 `commandPayload` `resultPayload` `heartbeatPayload` `ctrlPayload`，
       字段顺序严格按 `design.md §2` 的表。
-- [ ] 2.3 实现 `SignCommand` `VerifyCommand` `SignResult` `VerifyResult`
+- [x] 2.3 实现 `SignCommand` `VerifyCommand` `SignResult` `VerifyResult`
       `SignHeartbeat` `VerifyHeartbeat` `SignCtrl` `VerifyCtrl`。
-- [ ] 2.4 `internal/proto/readonly.go`：原样移植 `shellMetachars` `deniedSubstrings`
+- [x] 2.4 `internal/proto/readonly.go`：原样移植 `shellMetachars` `deniedSubstrings`
       `readOnlyPatterns` `curlAllowedShort` `curlAllowedLong` `checkCurlFlags`
-      `CheckReadOnly`。`deniedSubstrings` 把 `qcs-secret` 换成 `tether-secret`，追加 `.tether/`。
-- [ ] 2.5 `internal/proto/truncate.go`：`capHeadTail`（头 60%/尾 40%）与 `Truncate`
+      `CheckReadOnly`。`deniedSubstrings` 追加 `tether-secret` 与 `.tether/`，保留
+      `qcs-secret`（原 43 条用例含对它的拒绝断言，一条不改优先）。
+- [x] 2.5 `internal/proto/truncate.go`：`capHeadTail`（头 60%/尾 40%）与 `Truncate`
       （预算分配见 `design.md §2`）。
-- [ ] 2.6 `internal/proto/dangerous.go`：`dangerRule` 结构、`dangerousPatterns` 表
+- [x] 2.6 `internal/proto/dangerous.go`：`dangerRule` 结构、`dangerousPatterns` 表
       （13 类，见 `design.md §2`）、`CheckDangerous`。**必须写上"安全网不是安全边界"的注释**。
 
 测试 `internal/proto/proto_test.go` — 移植 qcs-bridge 的 6 个测试并扩充：
@@ -76,13 +78,13 @@
 
 依赖：任务 1
 
-- [ ] 3.1 `internal/crypto/paircode.go`：`NewPairCode` `FormatPairCode`
+- [x] 3.1 `internal/crypto/paircode.go`：`NewPairCode` `FormatPairCode`
       `NormalizePairCode` `PairHash`（见 `design.md §4.1`）。
-- [ ] 3.2 `internal/crypto/handshake.go`：`GenerateKeyPair`（`crypto/ecdh`）、
+- [x] 3.2 `internal/crypto/handshake.go`：`GenerateKeyPair`（`crypto/ecdh`）、
       `DerivePSK` `DeriveSessionKey` `DeriveHMACSecret`（HKDF 用标准库 `crypto/hkdf`）。
-- [ ] 3.3 `internal/crypto/session.go`：`NewSession` `Seal` `Open` `HMACSecret`
+- [x] 3.3 `internal/crypto/session.go`：`NewSession` `Seal` `Open` `HMACSecret`
       `Destroy`。nonce 布局与 AAD 严格按 `design.md §4.2`。
-- [ ] 3.4 `internal/crypto/ticket.go`：`NewTicket` `TicketHash`。
+- [x] 3.4 `internal/crypto/ticket.go`：`NewTicket` `TicketHash`。
 
 测试 `internal/crypto/crypto_test.go`：
 
@@ -108,14 +110,14 @@
 
 依赖：任务 3
 
-- [ ] 4.1 `internal/wire/frame.go`：`Type` 枚举（11 个）、`Frame` 结构（全部字段见
+- [x] 4.1 `internal/wire/frame.go`：`Type` 枚举（11 个）、`Frame` 结构（全部字段见
       `design.md §3.1`）、错误码表常量、`Validate` `Encode` `Decode` `IsControl`。
-- [ ] 4.2 `internal/wire/split.go`：`Split`。**必须把 `design.md §3.3` 的尺寸推导写进
+- [x] 4.2 `internal/wire/split.go`：`Split`。**必须把 `design.md §3.3` 的尺寸推导写进
       注释**，并在 `Encode` 里断言不超 `MaxFrameBytes`。
-- [ ] 4.3 `internal/wire/reassemble.go`：`NewReassembler` `Add` `Sweep` `Pending`。
-- [ ] 4.4 `internal/wire/dedupe.go`：`NewDedupe` `Seen` `Sweep`。
-- [ ] 4.5 `internal/wire/keepalive.go`：`NewKeepalive` `Run` `Touch` `OnPong`。
-- [ ] 4.6 `internal/wire/codec.go`：`Marshal` `Unmarshal`。顺序严格为
+- [x] 4.3 `internal/wire/reassemble.go`：`NewReassembler` `Add` `Sweep` `Pending`。
+- [x] 4.4 `internal/wire/dedupe.go`：`NewDedupe` `Seen` `Sweep`。
+- [x] 4.5 `internal/wire/keepalive.go`：`NewKeepalive` `Run` `Touch` `OnPong`。
+- [x] 4.6 `internal/wire/codec.go`：`Marshal` `Unmarshal`。顺序严格为
       **签名 → Envelope → JSON → AEAD → 切密文 → base64 → 帧**，入站逆序。
 
 测试 `internal/wire/wire_test.go`：
@@ -146,19 +148,19 @@
 
 依赖：任务 1
 
-- [ ] 5.1 `internal/caps/caps.go`：`Capabilities` `Family`（7 个枚举）`Shell` `Probed`
+- [x] 5.1 `internal/caps/caps.go`：`Capabilities` `Family`（7 个枚举）`Shell` `Probed`
       `Tool` 四个结构 + `Probe` `ShellByName` `ShellNames`（见 `design.md §5.1`）。
-- [ ] 5.2 `internal/caps/shells.go`：`candidate` 结构、Unix 11 条与 Windows 7 条候选表
+- [x] 5.2 `internal/caps/shells.go`：`candidate` 结构、Unix 11 条与 Windows 7 条候选表
       （`design.md §5.3`）、`probeShells` `disambiguate` `markDefault` `markRecommended`
       `probeShellFeatures`。
-- [ ] 5.3 `internal/caps/probe.go`：`probeTools` `probeVersion` `parseSemver`。
+- [x] 5.3 `internal/caps/probe.go`：`probeTools` `probeVersion` `parseSemver`。
       工具候选表：`git docker kubectl python3 python node go systemctl journalctl ss
       netstat curl jq rg tar`。
-- [ ] 5.4 `internal/caps/probe_unix.go`：`osVersion` `isElevated` `consoleCodepage`。
-- [ ] 5.5 `internal/caps/probe_windows.go`：`osVersion` `isElevated` `consoleCodepage`
+- [x] 5.4 `internal/caps/probe_unix.go`：`osVersion` `isElevated` `consoleCodepage`。
+- [x] 5.5 `internal/caps/probe_windows.go`：`osVersion` `isElevated` `consoleCodepage`
       `wslDistros`。**`wsl -l -q` 必须按 UTF-16LE 解码**。
-- [ ] 5.6 探测总预算 10 秒、单项 2 秒，超时项以空 `Version` 上报并写入 `ProbeWarnings`。
-- [ ] 5.7 填 `ShellDefault` 与 `ShellRecommended` 两个顶层字段（需求 4A.9）。
+- [x] 5.6 探测总预算 10 秒、单项 2 秒，超时项以空 `Version` 上报并写入 `ProbeWarnings`。
+- [x] 5.7 填 `ShellDefault` 与 `ShellRecommended` 两个顶层字段（需求 4A.9）。
 
 测试 `internal/caps/caps_test.go` — 用 `design.md §5.5` 的 8 个用例，另加：
 
@@ -176,9 +178,9 @@
 
 依赖：任务 5
 
-- [ ] 6.1 `internal/shelldoc/dialect.go`：`Dialect` 结构、7 个 family 的方言表
+- [x] 6.1 `internal/shelldoc/dialect.go`：`Dialect` 结构、7 个 family 的方言表
       （`design.md §5.4` 的表格逐行落实）、`For` `Render` `VersionNotes`。
-- [ ] 6.2 `VersionNotes` 必须覆盖四条：bash ≤ 3、powershell ≤ 5、fish/csh 非 POSIX、
+- [x] 6.2 `VersionNotes` 必须覆盖四条：bash ≤ 3、powershell ≤ 5、fish/csh 非 POSIX、
       未知 family 不猜。
 
 测试 `internal/shelldoc/dialect_test.go`：
@@ -200,22 +202,23 @@
 
 依赖：任务 5
 
-- [ ] 7.1 `internal/shell/shell.go`：`Request` `Outcome` 结构 + `Run` `ScrubEnv`
+- [x] 7.1 `internal/shell/shell.go`：`Request` `Outcome` 结构 + `Run` `ScrubEnv`
       `InjectEnv` `ValidateCwd`。`ScrubEnv` 剥离四个 `TETHER_*`（移植 `scrubbedEnv`）。
-- [ ] 7.2 `internal/shell/argv.go`：`Build` `encodePowerShell` `psPreamble`。argv 表
+- [x] 7.2 `internal/shell/argv.go`：`Build` `encodePowerShell` `psPreamble`。argv 表
       8 行严格按 `design.md §6.2`。
-- [ ] 7.3 `internal/shell/run_unix.go`：`setProcAttr`（`Setpgid`）与 `killTree`
+- [x] 7.3 `internal/shell/run_unix.go`：`setProcAttr`（`Setpgid`）与 `killTree`
       （`SIGTERM` → `KillGraceTimeout` → `SIGKILL`）。
-- [ ] 7.4 `internal/shell/run_windows.go`：`setProcAttr` `newJob` `assignJob` `killTree`。
-      **必须写上 `Start()`→`assignJob()` 竞态注释与 Win8 回退 `taskkill` 的分支**。
-- [ ] 7.5 `internal/shell/encoding.go` + `encoding_windows.go`：`DecodeOutput`
+- [x] 7.4 `internal/shell/run_windows.go`：`setProcAttr` `newJob` `assignJob` `killTree`
+      `prepareCmdLine`（cmd family 走 `SysProcAttr.CmdLine` 原始命令行，见 design §6.2）。
+      **必须写上进程树时序注释（任务 15 后竞态已消除）与 Win8 回退 `taskkill` 的分支**。
+- [x] 7.5 `internal/shell/encoding.go` + `encoding_windows.go`：`DecodeOutput`
       `decoderFor`（13 行映射表）`fallbackDecode`。
-- [ ] 7.6 `internal/shell/ansi.go`：`Strip`（4 条正则）`NormalizeNewlines`。
-- [ ] 7.7 `Run` 里串起全链路：`Build` → `setProcAttr` → `Start` →（Windows）`assignJob`
+- [x] 7.6 `internal/shell/ansi.go`：`Strip`（4 条正则）`NormalizeNewlines`。
+- [x] 7.7 `Run` 里串起全链路：`Build` → `setProcAttr` → `Start` →（Windows）`assignJob`
       → 收输出 → 超时 `killTree` → `DecodeOutput` → `Strip` → `NormalizeNewlines`。
 
 测试 `internal/shell/shell_test.go` + `run_unix_test.go` + `run_windows_test.go` —
-用 `design.md §6.7` 的 16 个用例。平台专属用例以 `runtime.GOOS` 跳过而非失败。
+用 `design.md §6.7` 的 17 个用例。平台专属用例以 `runtime.GOOS` 跳过而非失败。
 
 验收：`go test ./internal/shell/ -count=1`（Windows 与 Linux 各跑一次）
 
@@ -225,15 +228,15 @@
 
 依赖：任务 2
 
-- [ ] 8.1 `internal/policy/policy.go`：`Mode` 枚举、`Decision` `Policy` 接口、
+- [x] 8.1 `internal/policy/policy.go`：`Mode` 枚举、`Decision` `Policy` 接口、
       `ParseMode` `New`。
-- [ ] 8.2 `internal/policy/readonly.go`：`readonlyPolicy`，`Check` 调 `proto.CheckReadOnly`。
-- [ ] 8.3 `internal/policy/auto.go`：`autoPolicy`，`Check` 调 `proto.CheckDangerous`。
-- [ ] 8.4 `internal/policy/confirm.go`：`confirmPolicy`，在 tty 打印命令与来源 `client`，
+- [x] 8.2 `internal/policy/readonly.go`：`readonlyPolicy`，`Check` 调 `proto.CheckReadOnly`。
+- [x] 8.3 `internal/policy/auto.go`：`autoPolicy`，`Check` 调 `proto.CheckDangerous`。
+- [x] 8.4 `internal/policy/confirm.go`：`confirmPolicy`，在 tty 打印命令与来源 `client`，
       等 `y`/`n`，`ConfirmTimeout` 超时按拒。
-- [ ] 8.5 `internal/policy/tty.go`：`TTY` 接口、`OpenTTY`（Unix `/dev/tty`，Windows
+- [x] 8.5 `internal/policy/tty.go`：`TTY` 接口、`OpenTTY`（Unix `/dev/tty`，Windows
       `CONIN$`）、`NewFakeTTY`。
-- [ ] 8.6 `New` 在 `ModeConfirm` 且 `OpenTTY` 失败时**返回错误**，由 agent 启动时报错退出
+- [x] 8.6 `New` 在 `ModeConfirm` 且 `OpenTTY` 失败时**返回错误**，由 agent 启动时报错退出
       （需求 7.7），绝不降级为 `auto`。
 
 测试 `internal/policy/policy_test.go`：
@@ -261,22 +264,22 @@
 
 依赖：任务 4
 
-- [ ] 9.1 `relay-lambda/store/`：`store.go` `keys.go` `pair.go` `session.go` `conn.go`
+- [x] 9.1 `relay-lambda/store/`：`store.go` `keys.go` `pair.go` `session.go` `conn.go`
       `outbox.go` `ratelimit.go`，函数清单见 `design.md §8.3`（共 18 个方法）。
       条目形状严格按 `design.md §8.2` 的五类。
-- [ ] 9.2 `relay-lambda/handler/router.go`：`Handle` 按 `RouteKey` 分流，统一兜错为
+- [x] 9.2 `relay-lambda/handler/router.go`：`Handle` 按 `RouteKey` 分流，统一兜错为
       200 + `err` 帧（不能让 Lambda 抛错导致 API Gateway 断连）。
-- [ ] 9.3 `relay-lambda/handler/connect.go`：`handleConnect`。**不得尝试向该连接投递消息**。
-- [ ] 9.4 `relay-lambda/handler/disconnect.go`：`handleDisconnect`，保留 `SESS#` 以支持 resume。
-- [ ] 9.5 `relay-lambda/handler/defaultroute.go`：`handleDefault` + `onHello` `onPair`
+- [x] 9.3 `relay-lambda/handler/connect.go`：`handleConnect`。**不得尝试向该连接投递消息**。
+- [x] 9.4 `relay-lambda/handler/disconnect.go`：`handleDisconnect`，保留 `SESS#` 以支持 resume。
+- [x] 9.5 `relay-lambda/handler/defaultroute.go`：`handleDefault` + `onHello` `onPair`
       `onResume` `onData` `onPing` `onBye`。按 `design.md §3.2` 的连接状态机校验帧类型。
-- [ ] 9.6 `relay-lambda/handler/forward.go`：`NewPoster` `Post` `PostErr`。
+- [x] 9.6 `relay-lambda/handler/forward.go`：`NewPoster` `Post` `PostErr`。
       `BaseEndpoint` 用事件里的 `domainName`/`stage` 拼。
-- [ ] 9.7 `relay-lambda/handler/ratelimit.go`：`checkIP`，`PAIR` 与 `HELLO` 两个维度。
-- [ ] 9.8 `relay-lambda/handler/logging.go`：`logJSON`。**断言式保证不写 `Body`**。
-- [ ] 9.9 `relay-lambda/template.yaml`：8 类资源 + 3 个 Outputs，严格按 `design.md §8.6`。
+- [x] 9.7 `relay-lambda/handler/ratelimit.go`：`checkIP`，`PAIR` 与 `HELLO` 两个维度。
+- [x] 9.8 `relay-lambda/handler/logging.go`：`logJSON`。**断言式保证不写 `Body`**。
+- [x] 9.9 `relay-lambda/template.yaml`：8 类资源 + 3 个 Outputs，严格按 `design.md §8.6`。
       `RouteSelectionExpression` 必须是 `"$request.body.action"`。
-- [ ] 9.10 `relay-lambda/README.md`：一键部署/销毁命令、IAM 权限说明、按当前官方价目核算
+- [x] 9.10 `relay-lambda/README.md`：一键部署/销毁命令、IAM 权限说明、按当前官方价目核算
       的成本估算（**不要抄 spec 里的数字**）。
 
 测试 `relay-lambda/handler/handler_test.go` — 用 `design.md §8.8` 的 16 个用例，
@@ -295,16 +298,16 @@ sam validate --lint
 
 依赖：任务 4、任务 9
 
-- [ ] 10.1 `internal/transport/transport.go`：`Kind` 枚举、`Envelope` `Transport` 接口、
+- [x] 10.1 `internal/transport/transport.go`：`Kind` 枚举、`Envelope` `Transport` 接口、
       `ErrClosed` `ErrReconnecting`。
-- [ ] 10.2 `internal/transport/stub/stub.go`：`NewRelay` `URL` `DropNext` `KillConn`
+- [x] 10.2 `internal/transport/stub/stub.go`：`NewRelay` `URL` `DropNext` `KillConn`
       `Reorder`。实现 `design.md §3.2` 的同一状态机与 `§8` 的同一撮合语义。
       **先做 stub，后做 wss**——这样 wss 有可对照的参考实现。
-- [ ] 10.3 `internal/transport/wss/dial.go`：`Pair` `Hello` `dialWS` `backoff`。
+- [x] 10.3 `internal/transport/wss/dial.go`：`Pair` `Hello` `dialWS` `backoff`。
       `dialWS` 用 `coder/websocket` + `http.ProxyFromEnvironment`（需求 1.2）。
-- [ ] 10.4 `internal/transport/wss/conn.go`：`Send` `Recv` `readLoop` `resumeLoop`
+- [x] 10.4 `internal/transport/wss/conn.go`：`Send` `Recv` `readLoop` `resumeLoop`
       `keepaliveLoop` `Close`（6 个方法，见 `design.md §1`）。
-- [ ] 10.5 `resumeLoop` 实现退避序列 `1s 2s 4s 8s 16s 30s…` 带 ±20% 抖动（需求 1.4），
+- [x] 10.5 `resumeLoop` 实现退避序列 `1s 2s 4s 8s 16s 30s…` 带 ±20% 抖动（需求 1.4），
       `resume` 成功后换新票据、**不重置 nonce 计数器**（需求 3A.7）。
 
 测试 `internal/transport/wss/wss_test.go`（全部对 stub relay 跑）：
@@ -331,21 +334,21 @@ sam validate --lint
 
 依赖：任务 5、7、8、10
 
-- [ ] 11.1 `internal/agentcore/audit.go`：`NewAudit` `Logf` `Close`。文件权限 `0600`，
+- [x] 11.1 `internal/agentcore/audit.go`：`NewAudit` `Logf` `Close`。文件权限 `0600`，
       打不开时降级为仅终端并返回警告（不中断启动）。行格式严格按 `design.md §7.4` 的 10 行模板。
-- [ ] 11.2 `internal/agentcore/agent.go`：`Agent` 结构、`New` `Run` `handleEnvelope`。
-- [ ] 11.3 `internal/agentcore/exec.go`：`handleCommand` `writeFullOutput` `reject`。
+- [x] 11.2 `internal/agentcore/agent.go`：`Agent` 结构、`New` `Run` `handleEnvelope`。
+- [x] 11.3 `internal/agentcore/exec.go`：`handleCommand` `writeFullOutput` `reject`。
       **9 步顺序不可调整**（`design.md §10.2`），尤其 `dedupe.Seen` 必须在执行之前。
-- [ ] 11.4 `internal/agentcore/heartbeat.go`：`heartbeatLoop` `sendHeartbeat`
+- [x] 11.4 `internal/agentcore/heartbeat.go`：`heartbeatLoop` `sendHeartbeat`
       （移植 `runHeartbeatLoop`）。
-- [ ] 11.5 `internal/agentcore/lifecycle.go`：`lifecycleLoop` `touchIdle` `cleanup`。
-      退出时发 `bye{reason}`（需求 9.5）、删 `~/.tether/session/`、**保留审计日志**。
-- [ ] 11.6 `cmd/tether-agent/flags.go`：`parseFlags`（6 个 flag）。
-- [ ] 11.7 `cmd/tether-agent/pairing.go`：`pairLoop` `showPairCode`。未配对时每
+- [x] 11.5 `internal/agentcore/lifecycle.go`：`lifecycleLoop` `touchIdle` `cleanup`。
+      退出时发 `bye{reason}`（需求 9.5）、删 `~/.tether/sessions/`、**保留审计日志**。
+- [x] 11.6 `cmd/tether-agent/flags.go`：`parseFlags`（6 个 flag）。
+- [x] 11.7 `cmd/tether-agent/pairing.go`：`pairLoop` `showPairCode`。未配对时每
       `PairCodeTTL` 轮换重印；`pair_collision` 时换码重试 ≤3 次（需求 8.1b、8.1c）。
-- [ ] 11.8 `cmd/tether-agent/display.go`：`ShowResult`（移植 `displayResult`，加
+- [x] 11.8 `cmd/tether-agent/display.go`：`ShowResult`（移植 `displayResult`，加
       `client` 与 `shell`）。
-- [ ] 11.9 `cmd/tether-agent/run.go` + `main.go`：串起 配对 → 探测 → `New` → `Run`。
+- [x] 11.9 `cmd/tether-agent/run.go` + `main.go`：串起 配对 → 探测 → `New` → `Run`。
 
 测试 `internal/agentcore/agent_test.go`（对 stub relay + `FakeTTY`）：
 
@@ -373,30 +376,30 @@ sam validate --lint
 
 依赖：任务 6、10、11
 
-- [ ] 12.1 `internal/daemon/sock_unix.go` + `sock_windows.go`：`Endpoint` `Listen` `Dial`。
+- [x] 12.1 `internal/daemon/sock_unix.go` + `sock_windows.go`：`Endpoint` `Listen` `Dial`。
       Unix 父目录 `0700`、socket `0600`、清理陈旧文件；Windows 命名管道 DACL 限当前用户。
-- [ ] 12.2 `internal/daemon/rpc.go`：`Request` `Response` `RPCError` + `dispatch`
+- [x] 12.2 `internal/daemon/rpc.go`：`Request` `Response` `RPCError` + `dispatch`
       `NewClient` `Call`。9 个 method 见 `design.md §9.3`。
-- [ ] 12.3 `internal/daemon/naming.go`：`DeriveName` `Uniquify`。
-- [ ] 12.4 `internal/daemon/pool.go`：`SessionInfo` 结构 + `Add` `Resolve` `List` `Remove`。
+- [x] 12.3 `internal/daemon/naming.go`：`DeriveName` `Uniquify`。
+- [x] 12.4 `internal/daemon/pool.go`：`SessionInfo` 结构 + `Add` `Resolve` `List` `Remove`。
       `Resolve` 支持别名与 `sid` 前 `HandleLen` 位；空池/歧义分别返回
       `ErrNoSession`/`ErrAmbiguousTarget`。
-- [ ] 12.5 `internal/daemon/queue.go`：`NewQueue` `Acquire` `Depth`。等待上限 =
+- [x] 12.5 `internal/daemon/queue.go`：`NewQueue` `Acquire` `Depth`。等待上限 =
       命令 `timeout` + `ResultWaitBuffer`；`noWait` 忙则 `ErrBusy`；满则 `ErrQueueFull`。
-- [ ] 12.6 `internal/daemon/session.go`：`Connect` `Exec` `Status` `Caps` `recvLoop`
+- [x] 12.6 `internal/daemon/session.go`：`Connect` `Exec` `Status` `Caps` `recvLoop`
       `Close`。`Exec` 移植 `waitResult` 的 `ID` 关联；`Status` 沿用 `StaleAfter` 阈值。
-- [ ] 12.7 `internal/daemon/daemon.go`：`Run` `serve` `idleWatch`。
-- [ ] 12.8 `internal/daemon/launch.go`：`Ensure` `spawn` `waitReady` `acquireLock`。
+- [x] 12.7 `internal/daemon/daemon.go`：`Run` `serve` `idleWatch`。
+- [x] 12.8 `internal/daemon/launch.go`：`Ensure` `spawn` `waitReady` `acquireLock`。
       Unix `Setsid` + `flock`；Windows `DETACHED_PROCESS` + 命名管道原子性。
-- [ ] 12.9 `cmd/tetherd/`：`main.go` `flags.go`，调 `daemon.Run`。
-- [ ] 12.10 `cmd/tether/`：9 个文件（`design.md §11` 的表），含 `resolveTarget`
+- [x] 12.9 `cmd/tetherd/`：`main.go` `flags.go`，调 `daemon.Run`。
+- [x] 12.10 `cmd/tether/`：9 个文件（`design.md §11` 的表），含 `resolveTarget`
       `clientID` `FormatResult` `FormatSessions` `FormatCaps`。退出码严格按需求 6.6 的表。
-- [ ] 12.11 `internal/config/relayurl.go`：`ParseRelayURL` `FormatRelayToken`。
-- [ ] 12.12 `skills/tether/SKILL.md`：frontmatter + `design.md §13` 的 12 个章节要点。
+- [x] 12.11 `internal/config/relayurl.go`：`ParseRelayURL` `FormatRelayToken`。
+- [x] 12.12 `skills/tether/SKILL.md`：frontmatter + `design.md §13` 的 12 个章节要点。
       **第一条纪律必须是"先 `tether ls --json` 选靶机，多于一个且用户未指明时问用户"**。
-- [ ] 12.13 `infra/install-agent.sh` + `install-agent.ps1`：移植 `design.md §14` 的
+- [x] 12.13 `infra/install-agent.sh` + `install-agent.ps1`：移植 `design.md §14` 的
       四个工程细节；`TETHER_RELAY_URL` 预置时免交互。
-- [ ] 12.14 `infra/build.sh`：`build_matrix`（6 目标 × 3 二进制）+ `build_lambda` +
+- [x] 12.14 `infra/build.sh`：`build_matrix`（6 目标 × 3 二进制）+ `build_lambda` +
       `checksums`。
 
 测试：
@@ -425,17 +428,25 @@ tether exec --target lab -- "echo hello"
 tether disconnect --target lab
 ```
 
+真实栈路径已自动化为 `test/e2e/`（build tag `e2e`，TestMain 现编 relay+agent
+二进制，真 WS 全链路：配对→caps→exec→bye；另含错码拒绝）：
+`go test -tags e2e ./test/e2e/ -count=1`。注意 agent 先打印码后注册 hello，
+客户端对 `pair_not_found` 需短暂重试（daemon Connect 同样适用）。
+
 ---
 
 ## v1
 
 ### 任务 13：完整 Noise 握手
 
-替换 MVP 的「配对码派生 PSK + ECDH」简化握手为 Noise `IKpsk2` 或 `XXpsk3`，
-配对码作为 PSK 绑定防中间人。`internal/crypto/handshake.go` 的 4 个函数签名保持不变，
-只换内部实现，使上层无需改动。（需求 8.2）
+按 `design.md §4.5` 实现 Noise_XXpsk3（`github.com/flynn/noise`，需 `go get` 并
+固定版本）：新增 `internal/crypto/noise.go`（`NewNoiseHandshake` `Write` `Read`
+`SessionKey`）；`wire` 加 `TypeHS`、`ProtocolVersion=2`、hello/pair 的 pk 放宽；
+`wss`/`stub`/`relay-lambda/handler`/`cmd/tether-relay` 按 §4.5 时序改造。
+`handshake.go` 的 4 个函数原样保留（原位替换不可行，理由见 §4.5）。（需求 8.2）
 
-验收：任务 3 的全部测试不改一行仍通过。
+验收：任务 3 的全部测试不改一行仍通过；任务 10 的握手测试按新时序更新后全绿；
+新增 Noise 测试：错 PSK 握手失败、transcript 篡改失败、两端 SessionKey 一致。
 
 ### 任务 14：auto 模式接入
 
@@ -446,7 +457,10 @@ tether disconnect --target lab
 
 `internal/shell/run_windows.go` 改为 `CREATE_SUSPENDED` 启动 → `assignJob` →
 用 `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` 枚举该 PID 的线程并逐个
-`ResumeThread`。新增 `resumeAllThreads(pid int) error`。（`design.md §6.4` 的已知竞态）
+`ResumeThread`。新增 `resumeAllThreads(pid int) error`。（`design.md §6.4`，竞态已消除）
+
+失败路径：resume 失败必须杀掉已挂起的进程并返回错误，不能留下挂起僵尸；
+`assignJob` 失败（Win8 前嵌套 job 不支持）时仍要 resume 线程并走 `taskkill` 回退。
 
 验收：新增 `TestNoGrandchildEscapesJob` — 启动一个立即派生孙进程的脚本，断言超时后
 孙进程也被杀。
@@ -461,16 +475,31 @@ tether disconnect --target lab
 给不愿用 AWS 或需要内网闭环的场景。（需求 3.4）
 
 验收：任务 10 的全部测试把 stub 换成 `tether-relay` 后仍通过。
+实现方式：`wss_test.go` 的 relay 构造抽为 `newTestRelay(t)`，默认 stub；
+设 `TETHER_WSS_RELAY=real` 时 TestMain 现编 `tether-relay` 二进制并启动，
+测试经一个**故障注入 WS 代理**（测试专用 helper，透传 JSON 帧）连真 relay：
+`DropNext`/`Reorder` 在代理层丢弃/乱序 `data` 帧，`KillConn(role)` 按首帧
+（hello→agent、pair/resume→client）识别角色后断连，计数类断言在代理层统计。
+验收命令：`TETHER_WSS_RELAY=real go test ./internal/transport/wss/ -count=1`。
 
 ### 任务 18：OUTBOX 边界完善
 
-`OutboxMaxItems` 溢出时的降级策略、暂存帧的部分投递失败重试、会话关闭时的批量清理
-幂等性。
+`OutboxMaxItems` 溢出时的降级策略（§8.2：跨角色丢弃最旧并记日志，保持有界）、暂存帧的
+部分投递失败重试（已成功分片精确删除，重投只补未投递分片）、会话关闭时的批量清理
+幂等性（重复 bye/断连不报错、不删错条目）。
+
+验收（DynamoDB Local 真跑）：`TestOutboxOverflowDropsOldest` — 溢出丢最旧、总数保持
+`OutboxMaxItems`、记 evict 日志；`TestResumePartialFailureRetries` — 部分投递失败后
+已成功分片被精确删除，再次 resume 只补投未投递分片、不重复投递；
+`TestCloseCleanupIdempotent` — 重复 bye/$disconnect/CloseSession 不报错，其他会话条目不受影响。
 
 ### 任务 19：harness 排他锁
 
-`tether hold --target X --ttl 5m` / `tether release --target X`，让一个 harness 能独占
-某靶机做多步操作。守护进程侧在 `queue.go` 增加 `HoldToken` 语义。（非目标清单里标为 v1 的那条）
+按 `design.md §9.7` 实现：`Session.hold`、`hold`/`release` RPC（§9.3 表已列）、
+exec 前置锁检查（`held` → CLI 退出码 9）、`tether hold --target X [--ttl 5m]` /
+`tether release --target X [--token T]`、`ls` 的 `held-by` 展示。常量
+`HoldDefaultTTL`/`HoldMaxTTL` 落 daemon 包。追加 §9.7 的 4 个测试。
+（非目标清单里标为 v1 的那条）
 
 ---
 

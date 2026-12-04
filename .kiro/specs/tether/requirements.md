@@ -63,7 +63,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | `wire.PingInterval` | `4 * time.Minute` | 空闲保活间隔（< 10 分钟空闲断连） |
 | `wire.PongTimeout` | `30 * time.Second` | 发出 ping 后等 pong 的上限 |
 | `wire.DedupeWindow` | `15 * time.Minute` | `MsgID` 去重表保留时长 |
-| `wire.ProtocolVersion` | `1` | 线路协议版本，握手时校验 |
+| `wire.ProtocolVersion` | `2` | 线路协议版本，握手时校验（v1 任务 13：Noise 线路握手升为 2） |
 | `proto.MaxOutputBytes` | `65536` | 单条结果里 stdout+stderr 的传输上限 |
 | `proto.MaxClockSkew` | `5 * time.Minute` | 签名时间戳容忍偏差 |
 | `proto.MaxCmdTimeout` | `300` | 单条命令超时上限（秒） |
@@ -77,8 +77,10 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | `agent.HeartbeatInterval` | `60 * time.Second` | 状态心跳间隔（与 ping 保活是两件事） |
 | `agent.ConfirmTimeout` | `60 * time.Second` | `confirm` 模式等待按键上限 |
 | `agent.KillGraceTimeout` | `3 * time.Second` | SIGTERM 到 SIGKILL 的宽限 |
-| `client.ResultWaitBuffer` | `45 * time.Second` | 等结果时在命令超时之上追加的余量 |
-| `client.StaleAfter` | `3 * time.Minute` | 心跳超过此龄判为 `STALE` |
+| `daemon.ResultWaitBuffer` | `45 * time.Second` | 等结果时在命令超时之上追加的余量 |
+| `daemon.StaleAfter` | `3 * time.Minute` | 心跳超过此龄判为 `STALE` |
+| `daemon.HoldDefaultTTL` | `5 * time.Minute` | harness 排他锁默认时长（v1 任务 19，design §9.7） |
+| `daemon.HoldMaxTTL` | `1 * time.Hour` | harness 排他锁上限 |
 | `relay.ConnAuthWindow` | `10 * time.Second` | 连上后必须出示配对码/票据的窗口 |
 | `relay.PairMaxAttempts` | `5` | 单个 `pair_hash` 允许的失败次数 |
 | `relay.IPMaxPairAttempts` | `10` | 单个源 IP 每 10 分钟允许的 `pair` 失败次数 |
@@ -153,7 +155,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 2. THE agent SHALL 在不具备管理员/root 权限时也能启动，并执行当前用户权限内的命令。
 3. THE agent SHALL NOT 注册系统服务、计划任务、launchd 项或注册表自启项。
 4. WHEN 会话结束、TTL 到期或收到中断信号（SIGINT/SIGTERM/Ctrl+C），THE agent SHALL 在
-   5 秒内退出，并删除 `~/.tether/session/` 下的全部运行态文件；审计日志
+   5 秒内退出，并删除 `~/.tether/sessions/` 下的全部运行态文件；审计日志
    `~/.tether/audit.log` SHALL 保留。
 5. THE 安装方式 SHALL 为：Unix `curl -fsSL <url>/install-agent.sh | sh`，Windows
    `iwr <url>/install-agent.ps1 | iex`。
@@ -313,7 +315,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    | `6` | 配置错误（relay URL 缺失或非法） |
    | `7` | 命令被策略拒绝（`rejected`） |
    | `8` | 会话离线 / 票据失效，需重新配对 |
-   | `9` | 会话忙且 `--no-wait`，或排队已满 |
+   | `9` | 会话忙且 `--no-wait`，或排队已满，或（v1）靶机被其他 client `hold` 锁定（`held`） |
 
 ### 需求 7：执行策略分级
 
@@ -354,8 +356,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 1c. WHEN relay 收到 `hello` 而该 `pair_hash` 已存在，THE relay SHALL 以
    `err{code:"pair_collision"}` 拒绝（DynamoDB 条件写
    `attribute_not_exists(pk)`），THE agent SHALL 换码重试，最多 3 次。
-2. THE client 与 agent SHALL 在配对时完成密钥协商（X25519 ECDH 叠加配对码派生的 PSK，
-   见 `design.md §4`），relay SHALL 只转发密文、无法读取命令与结果明文。
+2. THE client 与 agent SHALL 在配对时完成密钥协商（MVP 为 X25519 ECDH 叠加配对码派生的 PSK，
+   见 `design.md §4`；v1 任务 13 升级为 Noise_XXpsk3 三消息握手，配对码 PSK 在 msg3 混入，
+   见 `design.md §4.5`），relay SHALL 只转发密文、无法读取命令与结果明文。
 3. THE relay SHALL NOT 获知配对码本身：两端只向 relay 提交 `pair_hash =
    SHA256("tether-pair-v1|" + code)`，relay 以哈希撮合。
 4. THE 系统 SHALL 在密文之上复用 HMAC-SHA256 对消息签名并带时间戳防重放

@@ -1,0 +1,227 @@
+// Command tether is the local CLI for the tether remote command bridge. It
+// talks to the per-user tetherd daemon over a local socket/pipe and never holds
+// session keys itself (design §11).
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/aceaura/tether/internal/daemon"
+	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/version"
+)
+
+// Reserved CLI exit codes (requirement 6.6). Remote command exit codes are
+// passed through verbatim and are not part of this reserved set.
+const (
+	ExitOK        = 0
+	ExitUsage     = 2
+	ExitEmptyPool = 3
+	ExitAmbiguous = 4
+	ExitDaemon    = 5
+	ExitConfig    = 6
+	ExitRejected  = 7
+	ExitOffline   = 8
+	ExitBusy      = 9
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		usage()
+		return ExitUsage
+	}
+	ctx := context.Background()
+	switch args[0] {
+	case "connect":
+		return runConnect(ctx, args[1:])
+	case "ls":
+		return runLs(ctx, args[1:])
+	case "info":
+		return runInfo(ctx, args[1:])
+	case "status":
+		return runStatus(ctx, args[1:])
+	case "exec":
+		return runExec(ctx, args[1:])
+	case "disconnect":
+		return runDisconnect(ctx, args[1:])
+	case "hold":
+		return runHold(ctx, args[1:])
+	case "release":
+		return runRelease(ctx, args[1:])
+	case "doctor":
+		return runDoctor(ctx, args[1:])
+	case "daemon":
+		return runDaemon(args[1:])
+	case "daemon-stop":
+		return runDaemonStop(ctx)
+	case "version":
+		fmt.Println(version.Version)
+		return ExitOK
+	case "help", "-h", "--help":
+		usage()
+		return ExitOK
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", args[0])
+		usage()
+		return ExitUsage
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `tether — cross-platform remote command bridge
+
+usage:
+  tether connect <code> [--name N] [--relay URL]
+  tether ls [--json]
+  tether info [--target N] [--json] [--shells]
+  tether status [--target N]
+  tether exec [--target N] [--shell S] [--cwd D] [--timeout N] [--no-wait] -- <cmd...>
+  tether disconnect [--target N] [--all]
+  tether hold [--target N] [--ttl 5m]
+  tether release [--target N] [--token T]
+  tether doctor
+  tether daemon            # run the daemon in the foreground (debug)
+  tether daemon-stop
+  tether version
+`)
+}
+
+// exitCodeForError maps an RPC/transport error to a reserved exit code.
+func exitCodeForError(err error) int {
+	if err == nil {
+		return ExitOK
+	}
+	var re *daemon.RPCError
+	if errors.As(err, &re) {
+		switch re.Code {
+		case daemon.CodeNoSession:
+			return ExitEmptyPool
+		case daemon.CodeAmbiguousTarget:
+			return ExitAmbiguous
+		case daemon.CodeBusy, daemon.CodeQueueFull, daemon.CodeHeld:
+			return ExitBusy
+		case daemon.CodeOffline, "bad_ticket", "session_not_found", "peer_gone":
+			return ExitOffline
+		case daemon.CodeConfig:
+			return ExitConfig
+		}
+	}
+	return ExitDaemon
+}
+
+// execExitCode maps an exec outcome to the process exit code: an RPC error uses
+// the reserved table, a rejected result is 7, otherwise the remote exit code is
+// passed through verbatim (requirement 6.4/6.6). A negative remote code with no
+// rejection (transport/agent failure) maps to offline (8).
+func execExitCode(r proto.Result, err error) int {
+	if err != nil {
+		return exitCodeForError(err)
+	}
+	if r.Rejected != "" {
+		return ExitRejected
+	}
+	if r.ExitCode < 0 {
+		return ExitOffline
+	}
+	return r.ExitCode
+}
+
+// ensureClient connects to (or launches) the daemon, returning a client and an
+// exit code (0 on success).
+func ensureClient(ctx context.Context) (*daemon.Client, int) {
+	c, err := daemon.Ensure(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tether:", err)
+		return nil, exitCodeForError(err)
+	}
+	return c, ExitOK
+}
+
+// resolveTarget applies --target > TETHER_TARGET > unique session. An empty
+// pool exits 3, ambiguity exits 4 (requirement 11A.7/11A.8).
+func resolveTarget(ctx context.Context, c *daemon.Client, flagTarget string) (string, int) {
+	if flagTarget != "" {
+		return flagTarget, ExitOK
+	}
+	if env := os.Getenv("TETHER_TARGET"); env != "" {
+		return env, ExitOK
+	}
+	var out struct {
+		Sessions []daemon.SessionInfo `json:"sessions"`
+	}
+	if err := c.Call(ctx, "ls", nil, &out); err != nil {
+		return "", exitCodeForError(err)
+	}
+	switch len(out.Sessions) {
+	case 0:
+		fmt.Fprintln(os.Stderr, "session pool is empty — run: tether connect <code>")
+		return "", ExitEmptyPool
+	case 1:
+		return out.Sessions[0].Name, ExitOK
+	default:
+		names := make([]string, 0, len(out.Sessions))
+		for _, s := range out.Sessions {
+			names = append(names, s.Name)
+		}
+		fmt.Fprintf(os.Stderr, "multiple sessions; specify --target one of: %s\n", strings.Join(names, ", "))
+		return "", ExitAmbiguous
+	}
+}
+
+// clientID identifies the calling harness: TETHER_CLIENT → parent process name
+// → "unknown" (requirement 11B.4).
+func clientID() string {
+	if v := os.Getenv("TETHER_CLIENT"); v != "" {
+		return v
+	}
+	if n := parentName(); n != "" {
+		return n
+	}
+	return "unknown"
+}
+
+// parentName best-effort reads the parent process name. On Linux it reads
+// /proc/<ppid>/comm; other platforms fall back to "unknown" via clientID.
+func parentName() string {
+	ppid := os.Getppid()
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", ppid)); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	return ""
+}
+
+// runDaemon runs the daemon in the foreground for debugging (design §11).
+func runDaemon(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := daemon.Run(ctx, daemon.Options{}); err != nil {
+		fmt.Fprintln(os.Stderr, "tether daemon:", err)
+		return ExitDaemon
+	}
+	return ExitOK
+}
+
+// runDaemonStop asks the running daemon to shut down.
+func runDaemonStop(ctx context.Context) int {
+	c, code := ensureClient(ctx)
+	if code != ExitOK {
+		return code
+	}
+	defer c.Close()
+	if err := c.Call(ctx, "shutdown", nil, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "tether:", err)
+		return exitCodeForError(err)
+	}
+	fmt.Println("daemon stopped")
+	return ExitOK
+}

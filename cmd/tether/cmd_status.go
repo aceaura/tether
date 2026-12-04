@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/aceaura/tether/internal/daemon"
+)
+
+func runStatus(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	target := fs.String("target", "", "session alias or sid handle")
+	if err := fs.Parse(args); err != nil {
+		return ExitUsage
+	}
+	c, ec := ensureClient(ctx)
+	if ec != ExitOK {
+		return ec
+	}
+	defer c.Close()
+
+	t, ec := resolveTarget(ctx, c, *target)
+	if ec != ExitOK {
+		return ec
+	}
+	var out struct {
+		State       string `json:"state"`
+		LastHBAgeMS int64  `json:"last_hb_age_ms"`
+		UptimeS     int64  `json:"uptime_sec"`
+		TTLLeftS    int64  `json:"ttl_left_sec"`
+	}
+	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
+	defer cancel()
+	if err := c.Call(callCtx, "status", map[string]string{"target": t}, &out); err != nil {
+		fmt.Fprintln(os.Stderr, "tether:", err)
+		return exitCodeForError(err)
+	}
+	age := time.Duration(out.LastHBAgeMS) * time.Millisecond
+	fmt.Printf("%s: %s\n", t, out.State)
+	fmt.Printf("  last heartbeat: %s ago\n", age.Round(time.Second))
+	fmt.Printf("  uptime: %ds  ttl_left: %ds\n", out.UptimeS, out.TTLLeftS)
+	if out.State == "OFFLINE" {
+		fmt.Println("  session offline — re-pair: tether connect <code>")
+	}
+	return ExitOK
+}

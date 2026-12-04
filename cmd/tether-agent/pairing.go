@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aceaura/tether/internal/crypto"
+	"github.com/aceaura/tether/internal/transport/wss"
+)
+
+const maxCollisionRetries = 3
+
+// pairLoop generates a pair code, shows it, and waits for the client to
+// match. Unpaired codes rotate every crypto.PairCodeTTL (requirement 8.1b);
+// a pair_collision retries with a fresh code at most maxCollisionRetries
+// times (requirement 8.1c). Network errors back off and retry.
+func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, label string) (*wss.Conn, wss.PairedInfo, error) {
+	collisions := 0
+	for {
+		if ctx.Err() != nil {
+			return nil, wss.PairedInfo{}, ctx.Err()
+		}
+		code, err := crypto.NewPairCode()
+		if err != nil {
+			return nil, wss.PairedInfo{}, err
+		}
+		showPairCode(code, policyMode, label)
+		attemptCtx, cancel := context.WithTimeout(ctx, crypto.PairCodeTTL)
+		conn, info, err := wss.Hello(attemptCtx, wss.HelloOptions{URL: url, Code: code, TTL: ttl})
+		cancel()
+		if err == nil {
+			fmt.Printf("\n[paired] session %s established\n", info.Sid)
+			return conn, info, nil
+		}
+		if ctx.Err() != nil {
+			return nil, wss.PairedInfo{}, ctx.Err()
+		}
+		switch {
+		case errors.Is(err, wss.ErrPairCollision):
+			collisions++
+			if collisions > maxCollisionRetries {
+				return nil, wss.PairedInfo{}, fmt.Errorf("pair code collision %d times, giving up: %w", collisions, err)
+			}
+			fmt.Printf("[pair] code collision, regenerating (%d/%d)\n", collisions, maxCollisionRetries)
+		case errors.Is(err, context.DeadlineExceeded):
+			fmt.Println("[pair] code expired unpaired, rotating")
+		default:
+			fmt.Printf("[pair] relay unreachable: %v (retry in 3s)\n", err)
+			select {
+			case <-ctx.Done():
+				return nil, wss.PairedInfo{}, ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+}
+
+func showPairCode(code, policyMode, label string) {
+	fmt.Println()
+	fmt.Println("================================================")
+	fmt.Printf("  PAIR CODE:  %s\n", crypto.FormatPairCode(code))
+	fmt.Printf("  host: %s   policy: %s\n", label, policyMode)
+	fmt.Printf("  valid %s; a fresh code prints if it expires\n", crypto.PairCodeTTL)
+	fmt.Println()
+	fmt.Println("  On your local machine:")
+	fmt.Printf("    tether connect %s\n", crypto.FormatPairCode(code))
+	switch policyMode {
+	case "readonly":
+		fmt.Println("  Only read-only diagnostic commands will run.")
+	case "confirm":
+		fmt.Println("  Every command needs a y/n key press on this terminal.")
+	case "auto":
+		fmt.Println("  Commands run automatically (dangerous ones are blocked).")
+	}
+	fmt.Println("================================================")
+}
