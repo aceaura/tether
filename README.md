@@ -4,6 +4,53 @@
 远端只需能上网，即可让任意 harness 里的 skill 通过命令行调试、排查远端环境。
 用完即走，不残留服务。
 
+## 一键安装
+
+无需 root / 管理员，自动识别系统与 CPU 架构（amd64 / arm64），下载后逐个核对 SHA256。
+
+**本地（harness 所在机器）**：安装 `tether` + `tetherd`
+
+Linux / macOS：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/aceaura/tether/main/infra/install.sh | sh
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex
+```
+
+**远端（被调试的主机）**：安装 `tether-agent`
+
+Linux / macOS：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/aceaura/tether/main/infra/install.sh | sh -s -- agent
+```
+
+Windows（PowerShell）：
+
+```powershell
+$env:TETHER_COMPONENT='agent'; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex
+```
+
+装完后远端运行 `tether-agent` 得到配对码，本地运行 `tether connect <配对码>`。
+更多选项见下方[安装选项](#安装选项)。
+
+**远端需要管理员权限时**：远端持有者在「以管理员身份运行」的 PowerShell 里执行（会话名自动取本机主机名加 `-admin`）：
+
+```powershell
+$env:TETHER_COMPONENT='agent'; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex; tether-agent -name "$(hostname)-admin" -policy confirm
+```
+
+Linux / macOS 对应为（`sudo` 会重置 PATH 和 HOME，所以用绝对路径并显式传 relay）：
+
+```bash
+sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.tether/config)" -name "$(hostname)-admin" -policy confirm
+```
+
 > 源起：由 [`qcs-bridge`](https://github.com/aceaura/qcs-bridge)（AWS CloudShell 专用，
 > SQS 后端）演进而来，抽象出可插拔传输层，中转改用 **Lambda WS 模式**（API Gateway
 > WebSocket + Lambda + DynamoDB，无常驻进程），并新增配对授权、端到端加密、能力探测与
@@ -45,10 +92,9 @@
 # 0) 运营者部署中转（一次性，需要 AWS 凭证）
 bash infra/build.sh v0.1.0 && cd relay-lambda && sam deploy --guided   # Outputs 给出 wss:// URL
 
-# 1) 远端临时装接入器（无需 root，用完即走）
-curl -fsSL <base>/install-agent.sh | TETHER_RELAY_URL=wss://… sh      # Unix
-# Windows: $env:TETHER_RELAY_URL='wss://…'; iwr <base>/install-agent.ps1 | iex
-tether-agent -relay wss://…                # 默认 confirm 策略，终端打印配对码 ABCD-EFGH
+# 1) 远端临时装接入器（无需 root，用完即走；见顶部「一键安装」）
+curl -fsSL https://raw.githubusercontent.com/aceaura/tether/main/infra/install.sh | TETHER_RELAY_URL=wss://… sh -s -- agent
+tether-agent                               # 默认 confirm 策略，终端打印配对码 ABCD-EFGH
 
 # 2) 本地配对并执行
 tether connect ABCD-EFGH --name lab
@@ -57,6 +103,20 @@ tether info --shells --target lab
 tether exec --target lab -- "echo hello"
 tether disconnect --target lab
 ```
+
+## 安装选项
+
+一键脚本（顶部「一键安装」）从 GitHub Releases 下载对应平台的二进制，逐个核对
+`SHA256SUMS`，装到 `~/.tether/bin` 并接入 PATH。组件：`client`（默认，`tether`+`tetherd`）、
+`agent`（`tether-agent`）、`all`（三者都装）。Unix 用 `sh -s -- <组件>`，Windows 用
+`$env:TETHER_COMPONENT='<组件>'`。Apple Silicon 在 Rosetta 终端下也会装 arm64 版。
+
+在 Windows 的 Git Bash 里运行 `install.sh` 会自动转交给 `install.ps1`，所以
+`curl … | sh` 一行三端都能用。可选环境变量：`TETHER_RELAY_URL`（写入
+`~/.tether/config`，CLI 与 agent 共用）、`TETHER_VERSION=v0.1.0`（固定版本，默认 latest）、
+`TETHER_INSTALL_DIR`、`TETHER_RELEASE_BASE`（自建镜像）。
+
+发布：推送 `v*` tag 会触发 `.github/workflows/release.yml`，构建全部产物并创建 Release。
 
 harness 接入：把 [`skills/tether/SKILL.md`](skills/tether/SKILL.md) 装进任意能执行
 shell 命令的 AI 编码工具即可，不绑定某家插件机制。

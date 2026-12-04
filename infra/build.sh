@@ -44,7 +44,8 @@ build_lambda() {
 }
 
 checksums() {
-  (cd "$DIST" && sha256sum ./* > SHA256SUMS)
+  # Explicit list: a bare ./* would hash the half-written SHA256SUMS and stray local builds.
+  (cd "$DIST" && sha256sum ./tether-agent-* ./tetherd-* ./tether-darwin-* ./tether-linux-* ./tether-windows-* ./relay-lambda.zip > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
   echo "[ok] $DIST/SHA256SUMS"
 }
 
