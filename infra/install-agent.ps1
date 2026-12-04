@@ -44,6 +44,6 @@ if (-not (Test-Path $configPath)) {
 }
 
 Write-Host ''
-Write-Host 'Install complete. Start the agent (default policy: confirm):'
+Write-Host 'Install complete. Start the agent (default policy: auto):'
 Write-Host "    tether-agent -relay '$relay'"
 Write-Host 'It prints a pair code; on your local machine run: tether connect <code>'

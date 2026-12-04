@@ -60,7 +60,7 @@ tether 是一座**跨平台远端命令桥**：你在本机用 `tether` CLI，�
 ### 3.3 远端 agent
 远端持有者运行：
 ```
-tether-agent -relay <wss://… 或 tether1:… 或 ws://127.0.0.1:8090> [-policy confirm] [-ttl 2h] [-idle 15m] [-name 标签]
+tether-agent -relay <wss://… 或 tether1:… 或 ws://127.0.0.1:8090> [-policy auto] [-ttl 2h] [-idle 15m] [-name 标签]
 ```
 agent 打印**配对码**（形如 `XVMT-45Z4`，有效期默认 5m，过期自动打印新码）。
 
@@ -201,7 +201,7 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 
 ## 12. 策略三档与拒绝处理
 
-远端 agent 的 `-policy` 决定能跑什么（默认 `confirm`）：
+远端 agent 的 `-policy` 决定能跑什么（默认 `auto`，开启即放行，危险黑名单兜底）：
 
 | 模式 | 行为 | 适用 |
 |---|---|---|
@@ -310,7 +310,7 @@ relay URL 三种形态：`wss://…`（公网 TLS）、`ws://…`（回环/stub�
 tether-agent -relay <URL> [-policy readonly|confirm|auto] [-ttl 2h] [-idle 15m] [-name 标签] [-v]
 ```
 - `-relay`：必填（或 `TETHER_RELAY_URL`）。
-- `-policy`：默认 `confirm`；无人值守用 `auto`，纯排查用 `readonly`。
+- `-policy`：默认 `auto`（开启即一路绿灯，危险命令仍拒绝）；要逐条把关用 `confirm`，纯排查用 `readonly`。
 - `-ttl`：agent 总寿命，默认 2h；到期退出。
 - `-idle`：空闲退出时限，默认 15m；无活动超时退出。
 - `-name`：显示标签（默认主机名），即 `ls` 里的 NAME。
@@ -325,12 +325,12 @@ tether-agent -relay <URL> [-policy readonly|confirm|auto] [-ttl 2h] [-idle 15m] 
 
 ```powershell
 # 远端持有者在【管理员 PowerShell】里执行（UAC 由持有者本人确认）；主机名自动读取
-tether-agent -relay <URL> -name "$(hostname)-admin" -policy confirm
+tether-agent -relay <URL> -name "$(hostname)-admin" -policy auto
 ```
 
 ```bash
 # Linux/macOS 远端持有者执行（sudo 密码由持有者本人输入）；主机名自动读取
-sudo "$(command -v tether-agent)" -relay <URL> -name "$(hostname)-admin" -policy confirm
+sudo "$(command -v tether-agent)" -relay <URL> -name "$(hostname)-admin" -policy auto
 ```
 
 `hostname` 与 agent 默认会话名（Go `os.Hostname()`）取自同一来源，两个会话名天然配对。
@@ -343,10 +343,10 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | 会话 | 权限 | 建议策略 | 用途 |
 |---|---|---|---|
 | `<主机名>` | 普通用户 | auto/readonly | 日常排查 |
-| `<主机名>-admin` | 管理员/root | **confirm**（逐条确认） | 装服务、改系统配置等提权操作 |
+| `<主机名>-admin` | 管理员/root | auto（危险黑名单兜底；要逐条把关可改 confirm） | 装服务、改系统配置等提权操作 |
 
 纪律：
-- 提权操作**必须**走 `-admin` 会话，且该会话应保持 `confirm`——管理员会话天然有人把关。
+- 提权操作**必须**走 `-admin` 会话；提权由持有者本人点 UAC/输 sudo 密码完成，agent 自身不提权。
 - 没有 `-admin` 会话时，**请用户/远端持有者启动一个**；不得在普通会话里尝试绕过 UAC、
   代输密码、或用计划任务/服务桥自行提权（那是留后门，违反契约）。
 - 为什么不做协议内提权入口：配对码是会话的唯一凭据，协议内可提权=拿码即拿 admin，

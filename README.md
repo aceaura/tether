@@ -39,16 +39,16 @@ $env:TETHER_COMPONENT='agent'; irm https://raw.githubusercontent.com/aceaura/tet
 装完后远端运行 `tether-agent` 得到配对码，本地运行 `tether connect <配对码>`。
 更多选项见下方[安装选项](#安装选项)。
 
-**远端需要管理员权限时**：远端持有者在「以管理员身份运行」的 PowerShell 里执行（会话名自动取本机主机名加 `-admin`）：
+**远端需要管理员权限时**：在远端普通 PowerShell 里执行下面一行。未提权时会自动弹 UAC（由远端持有者点「是」），在管理员窗口里完成安装并启动 `-admin` 会话；已提权则直接执行。会话名自动取本机主机名加 `-admin`：
 
 ```powershell
-$env:TETHER_COMPONENT='agent'; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex; tether-agent -name "$(hostname)-admin" -policy confirm
+$c='$env:TETHER_COMPONENT=''agent''; irm https://raw.githubusercontent.com/aceaura/tether/main/infra/install.ps1 | iex; tether-agent -name "$(hostname)-admin" -policy auto'; if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){iex $c}else{Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command',$c}
 ```
 
 Linux / macOS 对应为（`sudo` 会重置 PATH 和 HOME，所以用绝对路径并显式传 relay）：
 
 ```bash
-sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.tether/config)" -name "$(hostname)-admin" -policy confirm
+sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.tether/config)" -name "$(hostname)-admin" -policy auto
 ```
 
 > 源起：由 [`qcs-bridge`](https://github.com/aceaura/qcs-bridge)（AWS CloudShell 专用，
@@ -94,7 +94,7 @@ bash infra/build.sh v0.1.0 && cd relay-lambda && sam deploy --guided   # Outputs
 
 # 1) 远端临时装接入器（无需 root，用完即走；见顶部「一键安装」）
 curl -fsSL https://raw.githubusercontent.com/aceaura/tether/main/infra/install.sh | TETHER_RELAY_URL=wss://… sh -s -- agent
-tether-agent                               # 默认 confirm 策略，终端打印配对码 ABCD-EFGH
+tether-agent                               # 默认 auto 策略（危险命令仍拦截），终端打印配对码 ABCD-EFGH
 
 # 2) 本地配对并执行
 tether connect ABCD-EFGH --name lab

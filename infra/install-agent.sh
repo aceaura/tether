@@ -78,7 +78,7 @@ if [ ! -s "$HOME/.tether/config" ]; then
 fi
 
 echo
-echo "Install complete. Start the agent (default policy: confirm):"
+echo "Install complete. Start the agent (default policy: auto):"
 if [ "$NEEDS_PATH_EXPORT" = 1 ]; then
   echo "    export PATH=\"\$HOME/.local/bin:\$PATH\" && tether-agent -relay '$RELAY'"
 else

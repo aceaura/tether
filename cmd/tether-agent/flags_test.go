@@ -12,7 +12,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.policy != "confirm" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
+	if got.policy != "auto" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
 		t.Fatalf("defaults wrong: %+v", got)
 	}
 }

@@ -1603,7 +1603,7 @@ tether version
 |---|---|---|
 | `TETHER_RELAY_URL` | 无（必填） | `wss://…` 或 `tether1:<region>:<apiId>` |
 | `TETHER_TRANSPORT` | `wss` | `wss` / `sqs`（后者需 `sqs` build tag） |
-| `TETHER_POLICY` | `confirm` | agent 默认策略 |
+| `TETHER_POLICY` | `auto` | agent 默认策略（2026-12-04 由 confirm 改为 auto） |
 | `TETHER_TTL` | `2h` | agent TTL |
 | `TETHER_IDLE_TIMEOUT` | `15m` | agent 空闲超时 |
 | `TETHER_TARGET` | 无 | CLI 默认靶机，按 harness 进程设置 |

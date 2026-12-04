@@ -35,6 +35,9 @@ func (p *confirmPolicy) Check(ctx context.Context, c proto.Command) Decision {
 	defer cancel()
 
 	r, err := p.tty.ReadKey(cctx)
+	// End the prompt line: without this every later log line continues from
+	// the cursor left after "allow? [y/N] ", cascading across the terminal.
+	_, _ = p.tty.Write([]byte("\r\n"))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return Decision{Allow: false, Reason: fmt.Sprintf("confirmation timed out after %s", ConfirmTimeout)}

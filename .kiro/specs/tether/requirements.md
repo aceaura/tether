@@ -328,7 +328,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    含 shell 元字符、或引用敏感文件的命令。
 3. WHERE 模式为 `auto`，THE agent SHALL 仍然用 `proto.CheckDangerous` 拒绝危险黑名单
    命令（清单见 `design.md §8.3`）。
-4. THE 默认模式 SHALL 为 `confirm`。`confirm` 模式下 agent SHALL 在远端终端打印完整命令
+4. THE 默认模式 SHALL 为 `auto`（2026-12-04 用户裁决：开启即一路绿灯，危险黑名单兜底；`confirm` 仍可选）。`confirm` 模式下 agent SHALL 在远端终端打印完整命令
    并等待 `y`/`n`；`agent.ConfirmTimeout` 内无输入 SHALL 按拒绝处理。
 5. WHEN 一条命令被拒绝，THE agent SHALL 在结果中返回 `rejected` 原因与 `exit_code=-1`，
    client/skill SHALL NOT 尝试绕过或改写命令重试。
