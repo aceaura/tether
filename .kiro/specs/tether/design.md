@@ -163,6 +163,7 @@ type Transport interface {
 | 方法 | 签名 | 职责 |
 |---|---|---|
 | `(*Conn).Send` | `func (c *Conn) Send(ctx, e Envelope) error` | 加密 → 分片 → 逐帧写出；重连期间阻塞等待而非报错 |
+| `writeMessage` | `func writeMessage(ctx, ws, b) error` | 写一条 WS 消息；> `WSFrameBytes` 时用 `Conn.Writer` 分片成 ≤32 KB 续帧（§3.3），避免 1009 |
 | `(*Conn).Recv` | `func (c *Conn) Recv(ctx) (Envelope, error)` | 从重组完成的队列取一条消息并解密 |
 | `(*Conn).readLoop` | `func (c *Conn) readLoop()` | 唯一的读协程：收帧 → 交 `wire.Reassembler` → 投递或处理控制帧 |
 | `(*Conn).resumeLoop` | `func (c *Conn) resumeLoop()` | 检测断连 → 退避重连 → 发 `resume` → 换新票据 → 恢复收发 |
@@ -432,18 +433,28 @@ relay 不解析其内容，原样转发给对端（与 `data` 同路，走 OUTBO
 ### §3.3 分片尺寸推导（必须写进代码注释）
 
 ```
-API Gateway 单帧上限            32768 B
+API Gateway 单帧上限            32768 B   (WSFrameBytes)
+API Gateway 单消息上限          131072 B  (MaxFrameBytes)
 base64 膨胀                     4/3
 Frame JSON 固定开销             ≈110 B（t/sid/mid/seq/last/b 六个字段 + 32B sid + 32B mid）
 预留                            FrameOverheadBudget = 256 B
 
-ChunkBytes = 16384
-  → base64(16384) = 21848 B
-  → 21848 + 256   = 22104 B  <  32768 B     余量 33%
+ChunkBytes = 90000
+  → base64(90000) = 120000 B
+  → 120000 + 256  = 120256 B  <  131072 B    余量 ≈8%（消息预算）
 ```
 
-选 16 KiB 而非逼近上限的 23 KiB，是为了给 JSON 字段增长和 relay 侧可能的包装留出空间。
-**128 KB 的单消息上限永不触发**，因为每个分片都是独立的 WebSocket 消息。
+每个分片是一个 ≤128 KB 的 WebSocket **消息**，用满消息预算以减少消息条数（相对
+16 KiB 分片约减 5.5×，降低 relay 逐条 Lambda/投递开销）。但 120 KB 的消息超过 32 KB
+**帧**限，故发送端（`wss.writeMessage`）SHALL 用 `Conn.Writer` 把它写成 ≤ `WSFrameBytes`
+的续帧（fin=false），末帧 fin=true；API Gateway 重组回单个消息再投递。`Conn.Write`
+整条消息单帧写出，>32 KB 会触发关闭码 1009，**不得**用于大帧。读侧 `ws.Read` 自动
+重组续帧，`SetReadLimit(MaxFrameBytes)` 放行 ≤128 KB 消息。
+
+**协议版本（不向后兼容）**：分片改造把 `ProtocolVersion` 从 2 升为 **3**。relay 与
+两端在 hello/pair/resume 上严格校验版本，旧版（v≤2，16 KiB 分片）端点一律
+`bad_version` 拒绝。裁决依据：分片版尚未发布，无存量端点需要兼容（2026-12-05 用户
+明示取消向后兼容）；两端与 relay SHALL 同版部署。
 
 ### §3.4 `split.go` / `reassemble.go` / `codec.go`
 
@@ -1251,8 +1262,8 @@ TableName:
 
 | 限制 | 值 | 可否调高 | 对策 |
 |---|---|---|---|
-| 消息负载 | 128 KB | 否 | 每片独立成消息，此限不触发 |
-| 单帧 | 32 KB | 否 | `ChunkBytes = 16384`，余量 33% |
+| 消息负载 | 128 KB | 否 | `ChunkBytes = 90000` → base64 120000 B + 256 B 开销 = 120256 B，余量 8%（§3.3） |
+| 单帧 | 32 KB | 否 | 写侧 `writeMessage` 把 > 32 KB 的消息分片成续帧（§3.3）；API GW 出站自动分片 |
 | 空闲超时 | 10 分钟 | 否 | 应用层 `ping` 每 4 分钟 |
 | 单连接时长 | 2 小时 | 否 | 票据 `resume` 续会话 |
 | Lambda 冷启动 | 数百毫秒 | — | 可接受；不配预置并发 |

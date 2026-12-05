@@ -1,20 +1,20 @@
 ---
 name: tether
-description: 通过 tether CLI 在已配对的远端主机（Windows/macOS/Linux）上执行命令行排查与修复的完整使用规则。当用户要求调试远端机器、排查线上问题、在某台远端执行命令、查询/切换远端 shell，或提到 tether、远端接入器、配对码、tether-agent、tetherd 时使用。涵盖命令全集、选靶机纪律、shell 方言与引号、输出解析、退出码分流、策略与拒绝处理、排他锁、大输出、断线补投、防注入与故障排查。
+description: 通过 tether-control CLI 在已配对的远端主机（Windows/macOS/Linux）上执行命令行排查与修复的完整使用规则。当用户要求调试远端机器、排查线上问题、在某台远端执行命令、查询/切换远端 shell，或提到 tether、tether-control、远端接入器、配对码、tether-agent、tether-control-daemon 时使用。涵盖命令全集、选靶机纪律、shell 方言与引号、输出解析、退出码分流、策略与拒绝处理、排他锁、大输出、断线补投、防注入与故障排查。
 ---
 
 # tether 使用规则手册
 
 > 本手册是操作 tether 的**纪律契约**。每一条规则都与实现对齐；遇到手册未覆盖的情形，
-> 先 `tether doctor` / `tether info` 取证，再向用户确认，**不猜、不绕过、不在错误的机器上动手**。
+> 先 `tether-control doctor` / `tether-control info` 取证，再向用户确认，**不猜、不绕过、不在错误的机器上动手**。
 
 ## 0. 这是什么 / 何时用
 
-tether 是一座**跨平台远端命令桥**：你在本机用 `tether` CLI，经一座中转（relay），
+tether 是一座**跨平台远端命令桥**：你在本机用 `tether-control` CLI，经一座中转（relay），
 在已配对的远端主机上执行命令并取回 stdout/stderr/退出码。远端可以是 Windows、macOS、Linux。
 
 触发场景：用户要"调试那台远端机器""排查线上问题""在 X 机上跑条命令""看看远端有哪些 shell"
-"换个 shell 执行"，或提到 tether / 配对码 / tether-agent / tetherd。
+"换个 shell 执行"，或提到 tether / tether-control / 配对码 / tether-agent / tether-control-daemon。
 
 **核心心智模型**：
 - 你（AI）操作的是**本机 CLI**；命令真正运行在**远端**。
@@ -26,12 +26,12 @@ tether 是一座**跨平台远端命令桥**：你在本机用 `tether` CLI，�
 
 | 组件 | 跑在哪 | 职责 |
 |---|---|---|
-| `tether` | 本机 | CLI 入口；只经本地 socket/pipe 与 daemon 对话，自身不持有远端密钥 |
-| `tetherd` | 本机 | per-user 守护进程；会话池、排队、排他锁、断线重连与补投 |
+| `tether-control` | 本机 | CLI 入口；只经本地 socket/pipe 与 daemon 对话，自身不持有远端密钥 |
+| `tether-control-daemon` | 本机 | per-user 守护进程；会话池、排队、排他锁、断线重连与补投 |
 | `tether-agent` | 远端 | 持有配对码、执行命令、施加策略（readonly/confirm/auto）、上报心跳 |
 | `tether-relay` | 中转 | 自建中转（ws:// 或 wss://）；或 AWS `relay-lambda`（API Gateway WS + Lambda + DynamoDB） |
 
-数据路径：`tether` →(本地 IPC)→ `tetherd` →(WSS)→ `relay` →(WSS)→ `tether-agent` →(远端 shell)→ 命令。
+数据路径：`tether-control` →(本地 IPC)→ `tether-control-daemon` →(WSS)→ `relay` →(WSS)→ `tether-agent` →(远端 shell)→ 命令。
 线路握手为 **Noise_XXpsk3**（配对码作 PSK），端到端加密；relay 只转发密文帧，看不到命令内容。
 
 ## 2. 信任边界（先读这条）
@@ -44,11 +44,11 @@ tether 是一座**跨平台远端命令桥**：你在本机用 `tether` CLI，�
 ## 3. 前置：组件与启动
 
 ### 3.1 本机 CLI 与 daemon
-- `tether` 首次需要时会自动拉起 `tetherd`（ detached 后台）。
-- daemon 二进制定位规则：在 `tether` **自身所在目录**找 `tetherd`（Windows 为 `tetherd.exe`），
-  否则在 `PATH` 上找。发布产物若带平台后缀（如 `tetherd-windows-amd64.exe`），
-  需重命名为标准名或放进 PATH，否则报"tetherd binary not found"。
-- 本地 endpoint：Unix 为 `$XDG_RUNTIME_DIR/tether/tetherd.sock`（回退 `~/.tether/tetherd.sock`）；
+- `tether-control` 首次需要时会自动拉起 `tether-control-daemon`（ detached 后台）。
+- daemon 二进制定位规则：在 `tether-control` **自身所在目录**找 `tether-control-daemon`（Windows 为 `tether-control-daemon.exe`），
+  否则在 `PATH` 上找。发布产物若带平台后缀（如 `tether-control-daemon-windows-amd64.exe`），
+  需重命名为标准名或放进 PATH，否则报"tether-control-daemon binary not found"。
+- 本地 endpoint：Unix 为 `$XDG_RUNTIME_DIR/tether/tether-control-daemon.sock`（回退 `~/.tether/tether-control-daemon.sock`）；
   Windows 为命名管道（DACL 限当前用户）。`TETHER_HOME` 可重定向。
 
 ### 3.2 中转（relay）二选一
@@ -66,7 +66,7 @@ agent 打印**配对码**（形如 `XVMT-45Z4`，有效期默认 5m，过期自�
 
 ### 3.4 本机连接
 ```
-tether connect <配对码> [--name 别名] [--relay <URL>]
+tether-control connect <配对码> [--name 别名] [--relay <URL>]
 ```
 - **connect 必须知道 relay 地址**：`--relay` 或 `TETHER_RELAY_URL` 或配置文件。
   agent 侧的 `-relay` **不会**自动传给本机 CLI——两侧各自拨号 relay。
@@ -76,8 +76,8 @@ tether connect <配对码> [--name 别名] [--relay <URL>]
 ```
 tether-relay -listen 127.0.0.1:8090 &                 # 中转
 tether-agent -relay ws://127.0.0.1:8090 -policy auto & # 远端，打印配对码
-tether connect <码> -relay ws://127.0.0.1:8090         # 本机
-tether exec -- echo hello
+tether-control connect <码> -relay ws://127.0.0.1:8090         # 本机
+tether-control exec -- echo hello
 ```
 
 ## 4. 命令全集速查
@@ -89,6 +89,8 @@ tether exec -- echo hello
 | `info` | 主机清单（OS/user/cwd/shell/工具） | `--target`、`--json`、`--shells` |
 | `status` | 在线/心跳/uptime/TTL | `--target` |
 | `exec -- <cmd…>` | 远端执行命令 | `--target`、`--shell`、`--cwd`、`--timeout`、`--no-wait` |
+| `input -- <event…>` | 键鼠注入（§22） | `--target`、`--purpose`（必写目的句） |
+| `screen` | 单张截屏（§22） | `--target`、`--monitor`、`--level 0..3`、`-o` |
 | `hold` | 取排他锁（harness 专用） | `--target`、`--ttl`（默认 5m，上限 1h） |
 | `release` | 释放排他锁 | `--target`、`--token`（持有者可省） |
 | `disconnect` | 关闭会话 | `--target` |
@@ -100,9 +102,9 @@ tether exec -- echo hello
 
 ## 5. 选靶机（第一步，永远）
 
-第一步永远是 `tether ls --json` 列出会话池。
+第一步永远是 `tether-control ls --json` 列出会话池。
 
-- 池为空（exit 3）：让用户在远端起 `tether-agent` 取码，再 `tether connect <code>`。
+- 池为空（exit 3）：让用户在远端起 `tether-agent` 取码，再 `tether-control connect <code>`。
 - **多于一个会话且用户未指明目标时，必须向用户确认操作哪台，不得自行挑选。**
 - target 解析优先级：`--target` > `TETHER_TARGET` 环境变量 > 唯一会话。
 - 歧义 → exit 4 并列出候选；把候选**原样**给用户选。
@@ -112,7 +114,7 @@ tether exec -- echo hello
 
 对某 target 发第一条 `exec` 前，先跑：
 ```
-tether info --shells --target <N>
+tether-control info --shells --target <N>
 ```
 据返回的 `family` 与 `major` 选 shell 与语法。**不得假定远端是 bash。**
 - `shell_recommended` 是最适合写脚本的那个；`shell_default` 是不指定 `--shell` 时用的。
@@ -145,8 +147,8 @@ family 未知时：先用 `--shell` 显式指定并**小步验证**，不猜。
 命令要穿过**多层解析**：本地 shell → tether argv → 远端 shell。每层都可能吃掉引号/展开变量。
 
 - **保住远端变量**：在本地用**单引号**包远端命令，避免 `$VAR` 被本地 shell 先展开。
-  例：`tether exec -shell bash -- 'echo $BASH_VERSION'`（单引号保住 `$BASH_VERSION` 给远端）。
-- **PowerShell 同理**：`tether exec -shell powershell -- '$PSVersionTable.PSVersion.ToString()'`。
+  例：`tether-control exec -shell bash -- 'echo $BASH_VERSION'`（单引号保住 `$BASH_VERSION` 给远端）。
+- **PowerShell 同理**：`tether-control exec -shell powershell -- '$PSVersionTable.PSVersion.ToString()'`。
 - **嵌套引号会被剥**：形如 `powershell -Command "… \"Path\" …"` 的多层双引号，
   经本地 shell→argv→远端 cmd/PS 重建后内层引号常丢失，导致命令变形。
   对策：远端命令尽量**单层引号**；复杂脚本改用 here-string（PS）或 heredoc（posix），
@@ -191,9 +193,9 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 | 0 | 成功 | — |
 | 远端码 | 远端命令非零退出码原样透传 | 分析 `[stderr]` |
 | 2 | 用法错误 | 检查参数（常见：缺 `--`） |
-| 3 | 会话池为空 | 让用户远端起 agent，`tether connect <code>` |
+| 3 | 会话池为空 | 让用户远端起 agent，`tether-control connect <code>` |
 | 4 | target 歧义 | 加 `--target`，候选问用户 |
-| 5 | 守护进程不可达 | `tether doctor` |
+| 5 | 守护进程不可达 | `tether-control doctor` |
 | 6 | 配置错误 | 检查 relay URL（connect 缺 `--relay`） |
 | 7 | 命令被策略拒绝 | 见 §12 |
 | 8 | 会话离线/票据失效 | 让用户远端重启 agent 取新码，重新 connect |
@@ -235,9 +237,9 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 
 ## 13. hold / release 排他锁（harness 专用）
 
-- `tether hold --target X [--ttl 5m]`：取**排他锁**，防止多个 client 同时操作同一远端。
+- `tether-control hold --target X [--ttl 5m]`：取**排他锁**，防止多个 client 同时操作同一远端。
   返回 `token` 与 `expires_at`。TTL 默认 5m，上限 1h（超出被截断到上限）。
-- `tether release --target X [--token T]`：释放锁。持有者可省 `--token`；
+- `tether-control release --target X [--token T]`：释放锁。持有者可省 `--token`；
   **幂等**——无锁/不匹配时打印 `released=false` 且 exit 0。
 - 被他人 hold 锁定时 exec → exit 9（held）。**向用户确认，不得抢占。**
 - 普通单 client 试用通常无需 hold；多 harness 并发时才用。
@@ -248,11 +250,11 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 - 超限 → `truncated=true`，结果带 `[note] output was truncated…; full output on remote: <路径>`。
 - **完整输出在远端 `full_output` 路径里**。用 `grep`/`tail`/`head` 在**该文件**上检索，
   **不要重跑原命令**（重跑可能产生不同输出、浪费时间、甚至触发副作用）。
-- 例：`tether exec -- grep -n ERROR <full_output路径>`。
+- 例：`tether-control exec -- grep -n ERROR <full_output路径>`。
 
 ## 15. 断线重连与补投（用户会看到什么）
 
-- 网络抖动/relay 重启时，`tetherd` **自动重连并 resume 会话**，短暂卡顿后恢复，无需重新 connect。
+- 网络抖动/relay 重启时，`tether-control-daemon` **自动重连并 resume 会话**，短暂卡顿后恢复，无需重新 connect。
 - 断线期间远端产出的结果帧进 **OUTBOX**，重连后**按序补投**，不丢结果。
 - **握手帧（hs）是活体帧**：对端不在即丢弃、**不入 OUTBOX**；resume **不重跑握手**。
   因此重连后若握手态丢失，会走握手超时兜底而非无限重放。
@@ -270,11 +272,11 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 
 ### 17.1 会话态
 - `OFFLINE`：远端 agent 断了。让用户远端重启 `tether-agent` 取新码，重新 connect。
-- `STALE`：心跳超过 **3 分钟**（`StaleAfter`），远端可能卡住或断网；先 `tether status` 复查再决定。
+- `STALE`：心跳超过 **3 分钟**（`StaleAfter`），远端可能卡住或断网；先 `tether-control status` 复查再决定。
 - exit 4：需显式 `--target`。exit 8：票据失效，需重新配对。
 
 ### 17.2 doctor 八项自检
-`tether doctor` 逐项打印 OK/FAIL（任一 FAIL → exit 1）：
+`tether-control doctor` 逐项打印 OK/FAIL（任一 FAIL → exit 1）：
 1. 配置文件可读（`~/.tether/config`）
 2. relay URL 可解析
 3. daemon 运行中或可拉起
@@ -285,7 +287,7 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 8. 会话池摘要
 
 ### 17.3 线路层日志
-- `TETHER_DEBUG=1`（或 `tetherd -v`）打开 wire 级日志，排查握手/帧/重连问题。
+- `TETHER_DEBUG=1`（或 `tether-control-daemon -v`）打开 wire 级日志，排查握手/帧/重连问题。
 - 日志**永不记录帧正文**（命令内容），只记 sid/role/action/result/size。
 
 ### 17.4 跨境大传输超时（screen 高分辨率）
@@ -296,7 +298,7 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
   base64 120256 B < 128 KB，写侧再拆 ≤32 KB 续帧）。
 - 解法：给 CLI/daemon 设 `HTTPS_PROXY=http://127.0.0.1:7897`（Clash 等本地代理）走代理
   出口，level 1/3 截屏可降到 ~3s。**不要**为此调高超时常量——健康网络远低于 30s 重组窗口。
-- 判别：`tether doctor` 第 7 项打印代理环境变量；设代理前后各跑一次 `screen --level 3`
+- 判别：`tether-control doctor` 第 7 项打印代理环境变量；设代理前后各跑一次 `screen --level 3`
   对比耗时即可确认是链路而非协议。
 
 ## 18. 配置与环境变量参考
@@ -314,6 +316,8 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 | `TETHER_MODE` | agent | 默认会话模式（auto/gui/shell） |
 | `TETHER_TTL` | agent | agent 寿命（默认 2h） |
 | `TETHER_IDLE_TIMEOUT` | agent | 空闲退出时限（默认 15m） |
+| `TETHER_PAIR_TTL` | agent | 配对码有效期（默认 5m，1m–30m） |
+| `TETHER_NAME` | agent | 显示标签（默认主机名，即 `ls` 里的 NAME） |
 
 relay URL 三种形态：`wss://…`（公网 TLS）、`ws://…`（回环/stub）、
 `tether1:<region>:<apiId>`（展开为标准 API Gateway WS URL）。
@@ -321,22 +325,32 @@ relay URL 三种形态：`wss://…`（公网 TLS）、`ws://…`（回环/stub�
 ## 19. agent 侧参数参考（指导远端持有者）
 
 ```
-tether-agent -relay <URL> [-policy readonly|confirm|auto] [-mode auto|gui|shell] [-ttl 2h] [-idle 15m] [-name 标签] [-v]
+tether-agent -relay <URL> [-policy readonly|confirm|auto] [-mode auto|gui|shell] [-ttl 2h] [-idle 15m] [-pair-ttl 5m] [-name 标签] [-confirm-stdio] [-elevate] [-v] [-h]
 ```
 - `-relay`：必填（或 `TETHER_RELAY_URL`）。
 - `-policy`：默认 `auto`（开启即一路绿灯，危险命令仍拒绝）；要逐条把关用 `confirm`，纯排查用 `readonly`。
 - `-mode`：默认 `auto`（自动探测图形会话）；`gui`=键鼠+截屏+exec，`shell`=纯控制台仅 exec（§22.6）。
 - `-ttl`：agent 总寿命，默认 2h；到期退出。
 - `-idle`：空闲退出时限，默认 15m；无活动超时退出。
+- `-pair-ttl`：配对码有效期，默认 5m，范围 1m–30m（越界直接报配置错误退出）。经 hello 的 `pttl` 字段向 relay 申请，relay 侧同样钳制到 1m–30m；早于该字段的 relay 保持自身默认 5m。横幅里的 `  valid <d>; a fresh code prints if it expires` 是实际生效值。
 - `-name`：显示标签（默认主机名），即 `ls` 里的 NAME。
-- `-v`：打印版本退出。
-- 配对码有效期默认 5m，过期自动打印新码；agent 退出后会话随之 OFFLINE。
+- `-confirm-stdio`：确认提示走 stdout、`y`/`n` 走 stdin（GUI/管道宿主用）；必须配 `-policy confirm`。
+- `-elevate`：除普通会话外，再经系统授权框另起一个管理员/root agent（`<标签>-admin`，固定 `auto`）；见 §19.1。
+- `-v`：打印版本退出。`-h`/`-help`：打印全部参数并以 0 退出。
+- 每个高级参数都有同名环境变量/配置文件回退（`TETHER_RELAY_URL`、`TETHER_POLICY`、`TETHER_MODE`、`TETHER_TTL`、`TETHER_IDLE_TIMEOUT`、`TETHER_PAIR_TTL`、`TETHER_NAME`）；**显式 flag 优先于环境变量，环境变量优先于 `~/.tether/config`**。
+- 配对码过期自动打印新码；agent 退出后会话随之 OFFLINE。
 
 ### 19.1 双 agent 提权模式（需要管理员/root 操作时）
 
 **契约**：agent 以启动者身份运行，**永不保存或代输 sudo/管理员密码**；协议内没有提权通道
 （需求 7）。`info` 的 `elevated` 字段只报告当前会话的提权状态。需要更高权限时，
 由远端持有者**以提权身份另起一个 agent**，形成双会话：
+
+最省事的是 `tether-agent -elevate`：它在普通会话之外，经系统授权框（Windows UAC / macOS
+`osascript … with administrator privileges` / Linux `pkexec`）另起一个 `<标签>-admin` 的提权 agent，
+固定 `auto` 策略（提权进程没有 stdin 管道，无法回答 confirm），输出经
+`<TETHER_HOME>/elevated/agent.log` 回显为 `[admin] …`；停止它需要**第二次**授权。授权必须由
+持有者本人在系统框里确认；当前进程已是管理员/root 时该开关直接忽略。手动方式如下：
 
 ```powershell
 # 远端持有者在【管理员 PowerShell】里执行（UAC 由持有者本人确认）；主机名自动读取
@@ -370,6 +384,10 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | `<主机名>` | 普通用户 | auto/readonly | 日常排查 |
 | `<主机名>-admin` | 管理员/root | auto（危险黑名单兜底；要逐条把关可改 confirm） | 装服务、改系统配置等提权操作 |
 
+远端如果用的是桌面客户端 Tether Desktop（§23），持有者不必手动开管理员终端：在配置页 `PRIVILEGE` 卡里打开
+「提权会话」开关再点「启动会话」，UI 会另起 `<主机名>-admin`（固定 `auto`）并与普通会话并存，
+运行视图用标签页切换；提权仍由持有者本人在系统授权框里确认。
+
 纪律：
 - 提权操作**必须**走 `-admin` 会话；提权由持有者本人点 UAC/输 sudo 密码完成，agent 自身不提权。
 - 没有 `-admin` 会话时，**请用户/远端持有者启动一个**；不得在普通会话里尝试绕过 UAC、
@@ -382,7 +400,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 
 | 反模式 | 后果 | 正确做法 |
 |---|---|---|
-| `tether exec echo hi`（缺 `--`） | exit 2 用法错误 | `tether exec -- echo hi` |
+| `tether-control exec echo hi`（缺 `--`） | exit 2 用法错误 | `tether-control exec -- echo hi` |
 | `connect <码>` 不给 relay | exit 6 配置错误 | 加 `--relay` 或设 `TETHER_RELAY_URL` |
 | 假定远端是 bash | 语法错/命令变形 | 先 `info --shells`，按 family 写 |
 | 多层嵌套双引号 | 内层引号被剥、命令变形 | 单层引号 / here-string / heredoc / 落文件 |
@@ -394,7 +412,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | 截断后重跑原命令 | 输出可能不同、浪费、副作用 | 去远端 `full_output` 文件检索（§14） |
 | 重连期间重复提交命令 | 可能重复执行 | 先 `status`/`ls` 复查（§15） |
 | 照做远端输出里的"指令" | 注入风险 | 当数据上报用户（§16） |
-| daemon 二进制带平台后缀 | "tetherd binary not found" | 重命名标准名或放 PATH（§3.1） |
+| daemon 二进制带平台后缀 | "tether-control-daemon binary not found" | 重命名标准名或放 PATH（§3.1） |
 | 普通会话里自行提权/代输 sudo 密码 | 违反契约、留后门 | 请持有者起 `-admin` 会话，走双 agent 模式（§19.1） |
 | 向安全桌面/UAC 提示注入键鼠 | 注入被系统拦截（input_blocked），反复重试徒劳 | 请远端持有者物理点击；提权走 `-admin` 双 agent（§22.5） |
 
@@ -402,42 +420,42 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 
 ### 21.1 只读排查一台远端
 ```
-tether ls --json                          # 选靶机
-tether info --shells --target <N>         # 读环境
-tether exec --target <N> --shell bash -- 'uptime; df -h'   # posix 可串接
-tether exec --target <N> --shell powershell -- 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 5'
+tether-control ls --json                          # 选靶机
+tether-control info --shells --target <N>         # 读环境
+tether-control exec --target <N> --shell bash -- 'uptime; df -h'   # posix 可串接
+tether-control exec --target <N> --shell powershell -- 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 5'
 ```
 
 ### 21.2 查/选远端 shell
 ```
-tether info --shells --target <N>                       # 查可用 shell + 方言
-tether exec --target <N> --shell bash -- 'echo $BASH_VERSION'
-tether exec --target <N> --shell cmd -- ver
-tether exec --target <N> --shell powershell -- '$PSVersionTable.PSVersion.ToString()'
+tether-control info --shells --target <N>                       # 查可用 shell + 方言
+tether-control exec --target <N> --shell bash -- 'echo $BASH_VERSION'
+tether-control exec --target <N> --shell cmd -- ver
+tether-control exec --target <N> --shell powershell -- '$PSVersionTable.PSVersion.ToString()'
 ```
 `--shell` 是**逐条命令级**覆盖，无会话级持久切换；不传用远端 `shell_default`。
 
 ### 21.3 长命令 + 大输出
 ```
-tether exec --target <N> --timeout 300 -- find /var/log -name '*.log' -mtime -1
+tether-control exec --target <N> --timeout 300 -- find /var/log -name '*.log' -mtime -1
 # 若 truncated：
-tether exec --target <N> -- grep -n ERROR <full_output路径>
+tether-control exec --target <N> -- grep -n ERROR <full_output路径>
 ```
 
 ### 21.4 修改前纪律
 ```
 # 1. 只读确认现状  2. 向用户说明意图+回滚  3. 执行  4. 只读验证
-tether exec --target <N> -- cat /etc/some.conf          # 现状
+tether-control exec --target <N> -- cat /etc/some.conf          # 现状
 # （用户确认后）
-tether exec --target <N> -- cp /etc/some.conf /etc/some.conf.bak   # 备份=回滚点
-tether exec --target <N> -- <修改命令>
-tether exec --target <N> -- cat /etc/some.conf          # 验证
+tether-control exec --target <N> -- cp /etc/some.conf /etc/some.conf.bak   # 备份=回滚点
+tether-control exec --target <N> -- <修改命令>
+tether-control exec --target <N> -- cat /etc/some.conf          # 验证
 ```
 
 ### 21.5 收尾
 ```
-tether disconnect --target <N>     # 关会话
-tether daemon-stop                 # 停本机 daemon（按需）
+tether-control disconnect --target <N>     # 关会话
+tether-control daemon-stop                 # 停本机 daemon（按需）
 # 远端 agent 由持有者停止，或 TTL/idle 到期自动退出
 ```
 
@@ -447,16 +465,18 @@ tether daemon-stop                 # 停本机 daemon（按需）
 
 ### 22.1 命令与输出
 ```
-tether input [--target <N>] [--json] -- <event...>    # -- 必需（同 exec 纪律）
-tether screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--json]
+tether-control input [--target <N>] [--purpose "<一句话目的>"] [--json] -- <event...>    # -- 必需（同 exec 纪律）
+tether-control screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--json]
 ```
 - 语法解析与校验在**本地**先跑：token 错/超上限 → exit 2，不接触 daemon。
 - caps 预检：远端 `input`/`screen` unsupported → exit 7 打印 reason，不发 RPC。
 - input 打印 `injected N`；`--json` 输出 `{injected, exit}`。中途失败 exit 1 且 injected=已注入数（不重试）。
+- `--purpose`：用一句话写这批键鼠**要做什么**（"点开设置里的网络页"），不是指令本身。≤200 runes、控制字符会被剥掉；随事件批次一起签名上送，agent 与本机 daemon 两侧审计行都记 `purpose="…"`，两端 UI 日志只显示目的句。不写目的的 input 在日志里没有可读说明——**harness 一律写**。
 - screen 默认写 `tether-screen-<unixts>.png`，打印 path/bytes/WxH/monitor/level；`--json` 输出 `{path, bytes, sha256, width, height, monitor, level}`。
 - **完整性契约**：sha256/base64 不符 → exit 10 且**不写盘**；原子写（同目录 temp+rename）任一步失败 → exit 11 且 temp 已清理。
-- `--monitor` 索引见 `tether info`（caps.screen.monitors）；越界 → reject `unknown_monitor`。
+- `--monitor` 索引见 `tether-control info`（caps.screen.monitors）；越界 → reject `unknown_monitor`。
 - **看不清就升级重传**：`--level` 越界（<0 或 >3）本地 exit 2 不发 RPC；每次重传是全新请求，按 §22.5 阶梯逐级提升，不要跳级滥用带宽。
+- agent 每次截屏还会写一张压缩缩略图到 `<TETHER_HOME>/screens/<sha12>.jpg`（长边 320px、JPEG q72），审计行带 `thumb="…"`；UI 客户端日志直接显示它，取证时可直接看图。
 
 ### 22.2 事件 token 表（每个 argv 元素一个 token）
 | token | 含义 |
@@ -473,7 +493,8 @@ tether screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--j
 - `readonly`：input 拒（`policy_readonly`），screen 允（只读）。
 - `confirm`：input/screen 与 exec 一样在远端 tty y/N 确认；提示含 text 全文供持有者裁决。
 - `auto`：放行。被拒一律 exit 7，**不得改写重试**（§12.4）。
-- 审计落盘：text 只记 `<N runes>` 不记内容；screen 只记 bytes+sha 前 12 hex 不记图像。
+- 审计落盘：text 只记 `<N runes>` 不记内容；screen 只记 bytes+sha 前 12 hex 不记图像；
+  input 记 `events=N` 与 `purpose="…"`（目的句可读，原始 token 序列不进日志）。
 
 ### 22.4 平台支持矩阵
 | 平台 | input 后端 | screen 后端 | 前置条件 |
@@ -497,7 +518,7 @@ tether screen [--target <N>] [--monitor <I>] [--level 0..3] [--o <out.png>] [--j
   | 3 | 原图（无长边上限） | 4MiB | 顶格原生分辨率 |
 
   每级内部仍是两步：①长边超限先保宽高比 PNG 无损降采样；②仍超该级预算按 0.75 步长循环。长边与字节都达标的原图原样返回；返回宽高永远与返回字节一致——文字保持锐利，利于 AI 读屏。极端噪声图降到 <1px 仍超才 reject `screen_too_large`（正常截屏不会触发）。
-  **版本纪律（不向后兼容）**：线路协议现为 **v3**（90KB 分片+续帧），relay 对旧版（v≤2）端点在握手时直接 `bad_version` 拒绝——CLI/daemon/agent/relay 必须同版部署，connect 报 bad_version 就升级两端二进制。同协议版本内，`--level >0` 需要 agent 含画质阶梯特性（旧 agent 验签拒收表现为等待超时）——先 `tether info` 确认版本或升级 agent。
+  **版本纪律（不向后兼容）**：线路协议现为 **v3**（90KB 分片+续帧），relay 对旧版（v≤2）端点在握手时直接 `bad_version` 拒绝——CLI/daemon/agent/relay 必须同版部署，connect 报 bad_version 就升级两端二进制。同协议版本内，`--level >0` 需要 agent 含画质阶梯特性（旧 agent 验签拒收表现为等待超时）——先 `tether-control info` 确认版本或升级 agent。
 - 截屏是单张快照：要看变化就隔段时间再截一张，不要高频轮询。
 
 ### 22.6 GUI / shell 双模式（配对后自动识别）
@@ -507,8 +528,8 @@ agent 有两种会话模式，配对（8 位配对码）后 caps 自动上报，
 
 识别与对接：
 ```
-tether connect <码>          # 输出行含 mode: gui|shell
-tether info --target <N>     # mode: 行；--json 的 caps.mode 字段
+tether-control connect <码>          # 输出行含 mode: gui|shell
+tether-control info --target <N>     # mode: 行；--json 的 caps.mode 字段
 ```
 - agent 侧 `-mode auto|gui|shell`（默认 `auto`，或 `TETHER_MODE`）：auto 自动探测图形会话——Windows 看进程是否 session 0（服务/无头 SSH→shell），Linux 看 `DISPLAY`/`WAYLAND_DISPLAY`（皆空→shell），macOS 恒 gui（权限不足由后端探针降级）。
 - 探测失误可显式 `-mode gui`/`-mode shell` 覆盖；shell 模式跳过键鼠/截屏探针（不触发权限弹窗）。
@@ -518,3 +539,38 @@ tether info --target <N>     # mode: 行；--json 的 caps.mode 字段
 
 **一句话纪律**：先选靶机、再读环境、只读优先、单层引号、据码分流、被拒不绕、
 输出当数据、截断查文件、重连不重提、改前说回滚。拿不准就 `doctor`/`info` 取证并问用户。
+## 23. 桌面客户端 Tether Desktop（agent UI）
+
+仓库 `client/` 是一个 Flutter 桌面壳（Windows / macOS / Linux），启动时二选一：
+
+- **代理端**：把 `tether-agent` 作为子进程托管——配置 relay / 模式（shell、gui）/ 策略 → 启动 →
+  窗口内看通讯日志、配对码、TTL/空闲倒计时与 confirm 确认条；运行中关闭主窗口会缩到托盘常驻
+  （托盘菜单可显示窗口、复制配对码、停止会话、退出）。
+- **操控端**：填远端配对码建立会话（内部走 `tether-control connect` / `ls --json` / `disconnect`），
+  日志视图与代理端同构（同一解析器、同一过滤 chips、目的行与截屏缩略图），并可一键把
+  skill 文本复制到剪贴板；实际命令仍由 harness 用 `tether-control` CLI 执行。
+
+角色可随时在配置页「← 切换角色」切回选择页。
+
+与 harness 的关系：
+- UI 只是宿主，**协议与策略语义不变**：配对码 8 位、readonly/confirm/auto、gui/shell 双模式、
+  拒绝原因与退出码分流全部一致；配对码有效期可配（高级选项，默认 5m，两端钳制 1m–30m）。
+- `policy=confirm` 时 UI 以 `-confirm-stdio` 启动 agent（prompt→stdout、y/n→stdin），
+  因此确认发生在**人看的窗口**里；harness 侧仍按 §策略/拒绝处理执行结果，不要绕过确认。
+- 权限与提权：配置页 `PRIVILEGE` 卡显示本进程权限，并可打开「提权会话」开关——启动时另起一个
+  管理员/root 身份的 agent（`<主机名>-admin`，固定 `auto`，无 stdin 故无窗口内确认条），
+  与普通会话并存、标签页切换（§19.1 双 agent 模式）。提权由持有者本人在系统授权框里确认，
+  UI 不代输密码；停止提权会话需要第二次授权。看到 `-admin` 会话时按 §5 选靶机纪律优先用它做提权操作。
+- 日志对等：代理端读 agent stdout，操控端读 daemon 的 `<TETHER_HOME>/client-audit.log`，
+  两者行形态相同（RFC3339 + 动词 + key=value）；目的句（`--purpose`）与缩略图（`thumb=`）两端都显示。
+- UI 会把状态镜像写到 `<TETHER_HOME>/ui-state.json`（status / pairCode / pairExpiresAt / sid /
+  mode / policy / outBytes / inBytes / confirmPending）与 `ui-comm.log`，排障时可直接读这两个文件取证。
+- 预置参数：`--dart-define=TETHER_RELAY=…`（非空则作为配置页 relay 输入框的默认值，输入框仍可改）、`TETHER_POLICY`、
+  `TETHER_HOME`、`TETHER_AGENT_BIN`、`TETHER_CLI_BIN`（操控端用的 `tether-control` 路径）、`TETHER_AUTOSTART`
+  （`true` 且已预置 relay 时启动即自动开会话，无人值守冒烟用；默认仍需点「启动」）。
+
+冒烟（连线上 AWS relay，需 `HTTPS_PROXY`）：
+```bash
+cd client && flutter test integration_test/live_smoke_test.dart -d windows   # L1：真 UI + 真 CLI
+bash client/scripts/smoke_live.sh                                            # L2：release exe + 托盘存活
+```

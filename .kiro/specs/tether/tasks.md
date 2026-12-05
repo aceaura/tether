@@ -124,10 +124,10 @@
 
 | 测试 | 断言 |
 |---|---|
-| `TestFrameSizeUnderLimit` | 满载 `ChunkBytes` 的 `data` 帧 `Encode` 后 < `MaxFrameBytes`，且余量 > 25% |
+| `TestFrameSizeUnderLimit` | 满载 `ChunkBytes` 的 `data` 帧 `Encode` 后 < `MaxFrameBytes`，且余量 > 5%（分片后用满 128 KB 消息预算） |
 | `TestValidateRejectsMissingFields` | `data` 缺 `sid`/`mid`、`pair` 缺 `ph` 均返错 |
 | `TestSplitSingleChunk` | 小密文切出 1 帧且 `Last==true`、`Seq==0` |
-| `TestSplitManyChunks` | 100 KB 密文切出 7 帧，仅末帧 `Last==true`，`Seq` 连续 |
+| `TestSplitManyChunks` | 100 KB 密文切出 2 帧，仅末帧 `Last==true`，`Seq` 连续 |
 | `TestSplitExceedsMaxChunks` | 超 `MaxChunksPerMsg` 返错而非切出巨量帧 |
 | `TestReassembleInOrder` | 顺序喂入，末帧返回完整密文且字节级等于原文 |
 | `TestReassembleOutOfOrder` | 打乱顺序喂入，结果仍正确（需求 3A.6） |

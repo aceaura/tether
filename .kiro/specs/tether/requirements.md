@@ -55,15 +55,16 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 
 | 常量 | 值 | 含义 |
 |---|---|---|
-| `wire.MaxFrameBytes` | `32768` | API Gateway 单帧硬上限，仅用于断言 |
-| `wire.ChunkBytes` | `16384` | 单帧承载的**密文**字节上限（推导见 `design.md §3.3`） |
+| `wire.MaxFrameBytes` | `131072` | API Gateway 单**消息**硬上限（128 KB），仅用于断言 |
+| `wire.WSFrameBytes` | `32768` | API Gateway 单**帧**硬上限（32 KB）；超此值的消息由发送端分片成续帧 |
+| `wire.ChunkBytes` | `90000` | 单帧承载的**密文**字节上限（推导见 `design.md §3.3`） |
 | `wire.FrameOverheadBudget` | `256` | JSON 包装预留字节 |
 | `wire.ReassembleTimeout` | `30 * time.Second` | 分片未齐的丢弃阈值 |
 | `wire.MaxChunksPerMsg` | `512` | 单条逻辑消息最多分片数（≈8 MiB 明文） |
 | `wire.PingInterval` | `4 * time.Minute` | 空闲保活间隔（< 10 分钟空闲断连） |
 | `wire.PongTimeout` | `30 * time.Second` | 发出 ping 后等 pong 的上限 |
 | `wire.DedupeWindow` | `15 * time.Minute` | `MsgID` 去重表保留时长 |
-| `wire.ProtocolVersion` | `2` | 线路协议版本，握手时校验（v1 任务 13：Noise 线路握手升为 2） |
+| `wire.ProtocolVersion` | `3` | 线路协议版本，握手时校验（v1 任务 13 升 2：Noise 线路握手；大帧分片改造升 3：90000 分片+续帧，**不向后兼容**旧版端点，relay 以 `bad_version` 拒绝——2026-12-05 用户裁决：分片版尚未发布，无需兼容） |
 | `proto.MaxOutputBytes` | `65536` | 单条结果里 stdout+stderr 的传输上限 |
 | `proto.MaxClockSkew` | `5 * time.Minute` | 签名时间戳容忍偏差 |
 | `proto.MaxCmdTimeout` | `300` | 单条命令超时上限（秒） |
@@ -191,8 +192,10 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 #### 验收标准
 1. THE 线路协议 SHALL 定义应用层分片：一条逻辑消息**先整体 AEAD 加密，再把密文**按
    `MsgID` + `Seq` + `Last` 切片，每片 ≤ `wire.ChunkBytes`，**每片独立成为一个
-   WebSocket 消息**，因此 128 KB 的单消息上限永不触发，只需满足 32 KB 帧限。接收端
-   先重组密文再解密一次。
+   WebSocket 消息**（≤ `wire.MaxFrameBytes` = 128 KB）。WHEN 单个 WebSocket 消息超过
+   `wire.WSFrameBytes`（32 KB 帧限），THE 发送端 SHALL 用 WebSocket 续帧把它分片成
+   ≤ 32 KB 的帧，由 API Gateway 重组回单个消息（否则超限帧会以关闭码 1009 断连）。
+   接收端先重组密文再解密一次。
 2. WHEN 一条逻辑消息的分片在 `wire.ReassembleTimeout` 内未到齐，或分片数超过
    `wire.MaxChunksPerMsg`，THE 接收端 SHALL 丢弃该消息、回 `err{code:"reassembly_failed"}`，
    SHALL NOT 把残缺内容当作完整结果。
