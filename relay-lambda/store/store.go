@@ -31,6 +31,10 @@ const (
 	// PairCodeTTL mirrors crypto.PairCodeTTL (5m). The relay cannot import
 	// internal/crypto, so the value is mirrored here as a named constant.
 	PairCodeTTL = 5 * time.Minute
+	// MinPairTTL / MaxPairTTL bound an agent-requested pair-code validity
+	// (hello.pttl), mirroring the self-hosted relay's clamps.
+	MinPairTTL = time.Minute
+	MaxPairTTL = 30 * time.Minute
 )
 
 // Session states (design.md §8.2).

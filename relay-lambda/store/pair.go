@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -27,7 +28,12 @@ type PairItem struct {
 
 // CreatePair conditionally writes the pairing slot (attribute_not_exists(pk)).
 // A collision returns ErrPairExists; the existing slot is never overwritten.
-func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string, ttlSec int64) error {
+// pairTTLSec is the agent-requested validity; 0 keeps PairCodeTTL.
+func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string, ttlSec, pairTTLSec int64) error {
+	ttl := PairCodeTTL
+	if pairTTLSec > 0 {
+		ttl = time.Duration(pairTTLSec) * time.Second
+	}
 	item, err := attributevalue.MarshalMap(PairItem{
 		PK:        PairPK(pairHash),
 		SK:        skMeta,
@@ -35,7 +41,7 @@ func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string,
 		Sid:       sid,
 		TTLSec:    ttlSec,
 		Attempts:  0,
-		Exp:       s.now().Add(PairCodeTTL).Unix(),
+		Exp:       s.now().Add(ttl).Unix(),
 	})
 	if err != nil {
 		return fmt.Errorf("store: marshal pair: %w", err)

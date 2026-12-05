@@ -144,14 +144,25 @@ func onHello(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error 
 	if err != nil {
 		return err
 	}
-	err = s.CreatePair(ctx, f.PairHash, c.ConnID, sid, f.TTLSec)
+	pairTTL := relay.PairCodeTTL
+	if f.PTTLSec > 0 {
+		req := time.Duration(f.PTTLSec) * time.Second
+		if req < relay.MinPairTTL {
+			req = relay.MinPairTTL
+		}
+		if req > relay.MaxPairTTL {
+			req = relay.MaxPairTTL
+		}
+		pairTTL = req
+	}
+	err = s.CreatePair(ctx, f.PairHash, c.ConnID, sid, f.TTLSec, int64(pairTTL.Seconds()))
 	if errors.Is(err, relay.ErrPairExists) {
 		return errf(wire.CodePairCollision, "pair_hash already registered; rotate the code and retry")
 	}
 	if err != nil {
 		return err
 	}
-	exp := time.Now().Add(relay.PairCodeTTL).Unix()
+	exp := time.Now().Add(pairTTL).Unix()
 	if err := s.PendingConn(ctx, c.ConnID, f.PairHash, exp); err != nil {
 		return err
 	}

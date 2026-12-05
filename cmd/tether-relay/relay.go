@@ -32,6 +32,11 @@ const (
 	SessionGrace      = 10 * time.Minute
 	HelloMaxPerIP     = 20
 	PairCodeTTL       = 5 * time.Minute
+	// MinPairTTL / MaxPairTTL bound an agent-requested pair-code validity
+	// (hello.pttl). The floor keeps code rotation clear of the per-IP hello
+	// budget; the ceiling keeps a pending slot inside the idle window.
+	MinPairTTL = time.Minute
+	MaxPairTTL = 30 * time.Minute
 	TicketBytes       = 32
 	defaultSessionTTL = 2 * time.Hour // agent.DefaultTTL when hello omits ttl
 	writeTimeout      = 5 * time.Second

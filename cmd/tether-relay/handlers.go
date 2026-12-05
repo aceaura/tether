@@ -31,11 +31,22 @@ func (r *relay) onHello(c *conn, f wire.Frame) {
 	if ttlSec <= 0 {
 		ttlSec = int64(defaultSessionTTL / time.Second)
 	}
+	pairTTL := r.cfg.pairCodeTTL
+	if f.PTTLSec > 0 {
+		req := time.Duration(f.PTTLSec) * time.Second
+		if req < MinPairTTL {
+			req = MinPairTTL
+		}
+		if req > MaxPairTTL {
+			req = MaxPairTTL
+		}
+		pairTTL = req
+	}
 	slot := &pairSlot{
 		agent:  c,
 		sid:    newSID(), // v2: sid exists from hello on; the Noise prologue binds it
 		ttlSec: ttlSec,
-		exp:    now.Add(r.cfg.pairCodeTTL),
+		exp:    now.Add(pairTTL),
 	}
 	r.pairs[f.PairHash] = slot
 	c.state = statePending
