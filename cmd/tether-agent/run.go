@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/aceaura/tether/internal/agentcore"
@@ -20,19 +21,29 @@ func run(ctx context.Context, fl agentFlags) error {
 	if err != nil {
 		return err
 	}
+	if fl.elevate {
+		stop := startElevated(fl)
+		defer stop()
+	}
 	mode, err := policy.ParseMode(fl.policy)
 	if err != nil {
 		return err
 	}
 	var tty policy.TTY
+	polOut := io.Writer(term.Out)
 	if mode == policy.ModeConfirm {
-		tty, err = policy.OpenTTY()
-		if err != nil {
-			return fmt.Errorf("confirm policy requires an interactive terminal: %w", err)
+		if fl.confirmStdio {
+			tty = policy.NewStdioTTY(os.Stdin, os.Stdout)
+			polOut = nil // prompt already goes to stdout via the tty; avoid double write
+		} else {
+			tty, err = policy.OpenTTY()
+			if err != nil {
+				return fmt.Errorf("confirm policy requires an interactive terminal: %w", err)
+			}
 		}
 		defer tty.Close()
 	}
-	pol, err := policy.New(mode, term.Out, tty)
+	pol, err := policy.New(mode, polOut, tty)
 	if err != nil {
 		return err
 	}
@@ -50,7 +61,7 @@ func run(ctx context.Context, fl agentFlags) error {
 	if label == "" {
 		label, _ = os.Hostname()
 	}
-	conn, info, err := pairLoop(ctx, url, fl.ttl, fl.policy, label)
+	conn, info, err := pairLoop(ctx, url, fl.ttl, fl.pairTTL, fl.policy, label)
 	if err != nil {
 		return err
 	}

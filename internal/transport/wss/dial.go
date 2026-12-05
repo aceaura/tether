@@ -82,6 +82,9 @@ type HelloOptions struct {
 	URL  string
 	Code string        // agent-generated pair code
 	TTL  time.Duration // agent lifetime advertised to the relay
+	// PairTTL is the pair-code validity the agent asks the relay to honour.
+	// Zero keeps the relay's own default (crypto.PairCodeTTL on both ends).
+	PairTTL time.Duration
 	Options
 }
 
@@ -145,7 +148,7 @@ func Hello(ctx context.Context, opt HelloOptions) (*Conn, PairedInfo, error) {
 	if err != nil {
 		return nil, PairedInfo{}, err
 	}
-	c, info, err := agentHandshake(ctx, ws, u, code, ttl, opt.Options)
+	c, info, err := agentHandshake(ctx, ws, u, code, ttl, opt.PairTTL, opt.Options)
 	if err != nil {
 		ws.CloseNow()
 		return nil, PairedInfo{}, err
@@ -232,16 +235,20 @@ func clientHandshake(ctx context.Context, ws *websocket.Conn, u, code string, op
 }
 
 // agentHandshake drives the responder half of §4.5 on a dialed ws.
-func agentHandshake(ctx context.Context, ws *websocket.Conn, u, code string, ttl time.Duration, opt Options) (*Conn, PairedInfo, error) {
+func agentHandshake(ctx context.Context, ws *websocket.Conn, u, code string, ttl, pairTTL time.Duration, opt Options) (*Conn, PairedInfo, error) {
 	fail := func(err error) (*Conn, PairedInfo, error) {
 		return nil, PairedInfo{}, err
 	}
-	if err := writeDirect(ctx, ws, wire.Frame{
+	hello := wire.Frame{
 		T:        wire.TypeHello,
 		V:        wire.ProtocolVersion,
 		PairHash: crypto.PairHash(code),
 		TTLSec:   int64(ttl.Seconds()),
-	}); err != nil {
+	}
+	if pairTTL > 0 {
+		hello.PTTLSec = int64(pairTTL.Seconds())
+	}
+	if err := writeDirect(ctx, ws, hello); err != nil {
 		return fail(err)
 	}
 	hok, err := waitFrame(ctx, ws, wire.TypeHelloOK)

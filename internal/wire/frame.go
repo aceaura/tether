@@ -89,6 +89,7 @@ type Frame struct {
 	Ticket   string `json:"tk,omitempty"`
 	Role     string `json:"role,omitempty"` // "agent" | "client"
 	TTLSec   int64  `json:"ttl,omitempty"`
+	PTTLSec  int64  `json:"pttl,omitempty"` // agent-requested pair-code validity; relays clamp it and fall back to their default when absent
 	Code     string `json:"code,omitempty"` // machine-readable err code
 	Msg      string `json:"msg,omitempty"`  // human-readable err/bye note
 	ExpireAt int64  `json:"exp,omitempty"`

@@ -14,10 +14,10 @@ import (
 const maxCollisionRetries = 3
 
 // pairLoop generates a pair code, shows it, and waits for the client to
-// match. Unpaired codes rotate every crypto.PairCodeTTL (requirement 8.1b);
-// a pair_collision retries with a fresh code at most maxCollisionRetries
+// match. Unpaired codes rotate every pairTTL (requirement 8.1b); a
+// pair_collision retries with a fresh code at most maxCollisionRetries
 // times (requirement 8.1c). Network errors back off and retry.
-func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, label string) (*wss.Conn, wss.PairedInfo, error) {
+func pairLoop(ctx context.Context, url string, ttl, pairTTL time.Duration, policyMode, label string) (*wss.Conn, wss.PairedInfo, error) {
 	collisions := 0
 	for {
 		if ctx.Err() != nil {
@@ -27,9 +27,9 @@ func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, la
 		if err != nil {
 			return nil, wss.PairedInfo{}, err
 		}
-		showPairCode(code, policyMode, label)
-		attemptCtx, cancel := context.WithTimeout(ctx, crypto.PairCodeTTL)
-		conn, info, err := wss.Hello(attemptCtx, wss.HelloOptions{URL: url, Code: code, TTL: ttl})
+		showPairCode(code, policyMode, label, pairTTL)
+		attemptCtx, cancel := context.WithTimeout(ctx, pairTTL)
+		conn, info, err := wss.Hello(attemptCtx, wss.HelloOptions{URL: url, Code: code, TTL: ttl, PairTTL: pairTTL})
 		cancel()
 		if err == nil {
 			fmt.Printf("\n[paired] session %s established\n", info.Sid)
@@ -58,15 +58,15 @@ func pairLoop(ctx context.Context, url string, ttl time.Duration, policyMode, la
 	}
 }
 
-func showPairCode(code, policyMode, label string) {
+func showPairCode(code, policyMode, label string, pairTTL time.Duration) {
 	term.Println()
 	term.Println("================================================")
 	term.Printf("  PAIR CODE:  %s\n", crypto.FormatPairCode(code))
 	term.Printf("  host: %s   policy: %s\n", label, policyMode)
-	term.Printf("  valid %s; a fresh code prints if it expires\n", crypto.PairCodeTTL)
+	term.Printf("  valid %s; a fresh code prints if it expires\n", pairTTL)
 	term.Println()
 	term.Println("  On your local machine:")
-	term.Printf("    tether connect %s\n", crypto.FormatPairCode(code))
+	term.Printf("    tether-control connect %s\n", crypto.FormatPairCode(code))
 	switch policyMode {
 	case "readonly":
 		term.Println("  Only read-only diagnostic commands will run.")

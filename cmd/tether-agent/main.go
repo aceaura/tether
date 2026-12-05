@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"os"
 	"os/signal"
 	"syscall"
@@ -19,6 +21,9 @@ func main() {
 	}
 	fl, err := parseFlags(os.Args[1:], f)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
 		term.Errln("tether-agent:", err)
 		os.Exit(2)
 	}
