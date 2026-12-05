@@ -190,7 +190,7 @@ func (a *Agent) handleEnvelope(ctx context.Context, e transport.Envelope) error 
 		if err := json.Unmarshal(e.Body, &c); err != nil {
 			return err
 		}
-		a.audit.Logf("RECV input id=%s client=%s events=%d", c.ID, c.Client, len(c.Events))
+		a.audit.Logf("RECV input id=%s client=%s events=%d purpose=%q", c.ID, c.Client, len(c.Events), proto.ClampPurpose(c.Purpose))
 		res := a.handleInput(ctx, c)
 		if res.ID == "" {
 			return nil

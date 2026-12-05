@@ -17,6 +17,8 @@ const (
 	DefaultOpTimeout = 30
 	// MaxOpTimeout is the upper bound of a single input/screen op timeout.
 	MaxOpTimeout = 60
+	// MaxPurposeRunes caps the human-readable purpose attached to a batch.
+	MaxPurposeRunes = 200
 )
 
 // InputEvent is one atomic key/mouse event. Expansion of composite tokens
@@ -39,8 +41,26 @@ type Input struct {
 	TS      int64        `json:"ts"`
 	Client  string       `json:"client,omitempty"`
 	Events  []InputEvent `json:"events"`
+	Purpose string       `json:"purpose,omitempty"` // 这次键鼠操控要做什么（人类可读，非指令本身）
 	Timeout int          `json:"timeout_sec"`
 	Sig     string       `json:"sig"`
+}
+
+// ClampPurpose normalizes a purpose for signing and audit: control characters
+// become spaces (audit lines are newline-delimited) and the text is cut to
+// MaxPurposeRunes. Both ends apply it, so sign and verify always agree.
+func ClampPurpose(s string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	r := []rune(strings.TrimSpace(clean))
+	if len(r) > MaxPurposeRunes {
+		r = r[:MaxPurposeRunes]
+	}
+	return string(r)
 }
 
 type InputResult struct {
@@ -55,7 +75,14 @@ type InputResult struct {
 
 func inputPayload(c Input) string {
 	ev, _ := json.Marshal(c.Events)
-	return strings.Join([]string{c.ID, strconv.FormatInt(c.TS, 10), c.Client, string(ev), strconv.Itoa(c.Timeout)}, "|")
+	parts := []string{c.ID, strconv.FormatInt(c.TS, 10), c.Client, string(ev), strconv.Itoa(c.Timeout)}
+	// An empty purpose keeps the payload byte-identical to pre-purpose
+	// versions so mixed old/new deployments still verify; a non-empty one is
+	// appended and therefore covered by the signature.
+	if p := ClampPurpose(c.Purpose); p != "" {
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, "|")
 }
 
 func inputResultPayload(r InputResult) string {

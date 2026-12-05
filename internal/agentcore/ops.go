@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/hid"
 	"github.com/aceaura/tether/internal/inputspec"
 	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/screencap"
+	"github.com/aceaura/tether/internal/thumb"
 )
 
 // opTimeout clamps an op timeout to the input/screen contract (30s default,
@@ -64,6 +66,7 @@ func (a *Agent) handleInput(ctx context.Context, c proto.Input) proto.InputResul
 	if a.pol.Mode() == policy.ModeConfirm {
 		summary = inputspec.Summary(c.Events)
 	}
+	purpose := proto.ClampPurpose(c.Purpose)
 	if d := a.pol.CheckOp(ctx, policy.Op{Kind: "input", Summary: summary}); !d.Allow {
 		return a.rejectInput(c.ID, d.Reason)
 	}
@@ -83,8 +86,8 @@ func (a *Agent) handleInput(ctx context.Context, c proto.Input) proto.InputResul
 				DurationMs: time.Since(start).Milliseconds(),
 			}
 			proto.SignInputResult(a.secret, &res)
-			a.audit.Logf("EXEC input id=%s injected=%d dur=%dms failed=%q\n  %s",
-				c.ID, injected, res.DurationMs, err.Error(), inputspec.AuditSummary(c.Events))
+			a.audit.Logf("EXEC input id=%s injected=%d dur=%dms failed=%q purpose=%q\n  %s",
+				c.ID, injected, res.DurationMs, err.Error(), purpose, inputspec.AuditSummary(c.Events))
 			a.touchIdle()
 			return res
 		default:
@@ -96,8 +99,8 @@ func (a *Agent) handleInput(ctx context.Context, c proto.Input) proto.InputResul
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	proto.SignInputResult(a.secret, &res)
-	a.audit.Logf("EXEC input id=%s injected=%d dur=%dms\n  %s",
-		res.ID, res.Injected, res.DurationMs, inputspec.AuditSummary(c.Events))
+	a.audit.Logf("EXEC input id=%s injected=%d dur=%dms purpose=%q\n  %s",
+		res.ID, res.Injected, res.DurationMs, purpose, inputspec.AuditSummary(c.Events))
 	a.touchIdle()
 	return res
 }
@@ -170,8 +173,12 @@ func (a *Agent) handleScreen(ctx context.Context, c proto.Screen) proto.ScreenRe
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	proto.SignScreenResult(a.secret, &res)
-	a.audit.Logf("EXEC screen id=%s level=%d bytes=%d sha=%.12s %dx%d monitor=%d dur=%dms",
-		res.ID, c.Level, len(pngBytes), res.SHA256, w, h, c.Monitor, res.DurationMs)
+	thumbPath := ""
+	if p, terr := thumb.Save(pngBytes, config.ScreenDir(), res.SHA256[:12]); terr == nil {
+		thumbPath = p
+	}
+	a.audit.Logf("EXEC screen id=%s level=%d bytes=%d sha=%.12s %dx%d monitor=%d dur=%dms thumb=%q",
+		res.ID, c.Level, len(pngBytes), res.SHA256, w, h, c.Monitor, res.DurationMs, thumbPath)
 	a.touchIdle()
 	return res
 }

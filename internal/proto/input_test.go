@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,6 +54,42 @@ func TestInputSignVerify(t *testing.T) {
 		if VerifyInput(secret, stale) == nil {
 			t.Fatalf("stale ts %s accepted", off)
 		}
+	}
+}
+
+// TestInputPurpose covers the purpose field: it is signed, tampering breaks
+// verification, and an empty purpose keeps the pre-purpose payload so mixed
+// old/new deployments still verify.
+func TestInputPurpose(t *testing.T) {
+	const secret = "s3cret"
+	withPurpose := sampleInput()
+	withPurpose.Purpose = "打开记事本并粘贴地址"
+	SignInput(secret, &withPurpose)
+	if err := VerifyInput(secret, withPurpose); err != nil {
+		t.Fatalf("verify with purpose: %v", err)
+	}
+	tampered := withPurpose
+	tampered.Purpose = "偷偷做别的事"
+	if VerifyInput(secret, tampered) == nil {
+		t.Fatal("tampered purpose accepted")
+	}
+
+	empty := sampleInput()
+	empty.ID, empty.TS = withPurpose.ID, withPurpose.TS
+	if got, want := len(strings.Split(inputPayload(empty), "|")), 5; got != want {
+		t.Fatalf("empty purpose payload has %d fields, want %d (legacy shape)", got, want)
+	}
+	if got, want := len(strings.Split(inputPayload(withPurpose), "|")), 6; got != want {
+		t.Fatalf("purpose payload has %d fields, want %d", got, want)
+	}
+
+	long := sampleInput()
+	long.Purpose = strings.Repeat("用", MaxPurposeRunes+50)
+	if got := len([]rune(ClampPurpose(long.Purpose))); got != MaxPurposeRunes {
+		t.Fatalf("clamped purpose has %d runes, want %d", got, MaxPurposeRunes)
+	}
+	if got := ClampPurpose("a\nb\tc"); got != "a b c" {
+		t.Fatalf("control chars not neutralized: %q", got)
 	}
 }
 
