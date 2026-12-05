@@ -22,9 +22,9 @@ fi
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 case "$COMPONENT" in
-  client) BINS="tether tetherd" ;;
+  client) BINS="tether-control tether-control-daemon" ;;
   agent) BINS="tether-agent" ;;
-  all) BINS="tether tetherd tether-agent" ;;
+  all) BINS="tether-control tether-control-daemon tether-agent" ;;
   *) die "unknown component '$COMPONENT' (want client|agent|all)" ;;
 esac
 
@@ -103,7 +103,7 @@ else
     done
     NEEDS_PATH_EXPORT=1
   fi
-  # tether finds tetherd next to its own path, so link every binary into the same dir.
+  # tether-control finds tether-control-daemon next to its own path, so link every binary into the same dir.
   for b in $BINS; do ln -sf "$INSTALL_DIR/$b" "$LINK_DIR/$b"; done
 fi
 echo "[ok] on PATH via $LINK_DIR"
@@ -136,7 +136,10 @@ case "$COMPONENT" in
   agent|all) echo "Remote host: tether-agent${RELAY:+ -relay '$RELAY'}   (prints a pair code)" ;;
 esac
 case "$COMPONENT" in
-  client|all) echo "Local machine: tether connect <pair-code>" ;;
+  agent|all) echo "  advanced: -mode auto|gui|shell -policy readonly|confirm|auto -ttl 2h -idle 15m -pair-ttl 5m -name <label>   (full list: tether-agent -h)" ;;
+esac
+case "$COMPONENT" in
+  client|all) echo "Local machine: tether-control connect <pair-code>" ;;
 esac
 if [ -z "$RELAY" ]; then
   echo "Note: no relay URL saved; set TETHER_RELAY_URL or write it into $CONFIG."

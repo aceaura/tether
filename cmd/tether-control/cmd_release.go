@@ -10,7 +10,7 @@ import (
 )
 
 // runRelease clears the exclusive hold on a target (design §9.7):
-// tether release --target X [--token T]. The holder may omit --token; release
+// tether-control release --target X [--token T]. The holder may omit --token; release
 // is idempotent (no hold / no match prints released=false and exits 0).
 func runRelease(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("release", flag.ContinueOnError)
@@ -40,7 +40,7 @@ func runRelease(ctx context.Context, args []string) int {
 		Released bool `json:"released"`
 	}
 	if err := c.Call(callCtx, "release", params, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	fmt.Printf("released: %t\n", out.Released)

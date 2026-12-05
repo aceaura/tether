@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// runCLI runs the real tether binary with an isolated TETHER_HOME and returns
+// runCLI runs the real tether-control binary with an isolated TETHER_HOME and returns
 // combined output plus the process exit code.
 func runCLI(t *testing.T, home string, args ...string) (string, int) {
 	t.Helper()
@@ -22,7 +22,7 @@ func runCLI(t *testing.T, home string, args ...string) (string, int) {
 	if ee, ok := err.(*exec.ExitError); ok {
 		code = ee.ExitCode()
 	} else if err != nil {
-		t.Fatalf("run tether %v: %v", args, err)
+		t.Fatalf("run tether-control %v: %v", args, err)
 	}
 	return string(out), code
 }
@@ -31,13 +31,13 @@ func mustCLI(t *testing.T, home string, wantExit int, args ...string) string {
 	t.Helper()
 	out, code := runCLI(t, home, args...)
 	if code != wantExit {
-		t.Fatalf("tether %v: exit=%d want=%d\n%s", args, code, wantExit, out)
+		t.Fatalf("tether-control %v: exit=%d want=%d\n%s", args, code, wantExit, out)
 	}
 	return out
 }
 
 // TestCLIChain drives the full local stack with real binaries: the CLI
-// auto-spawns tetherd, pairs with a real agent over a real tether-relay,
+// auto-spawns tether-control-daemon, pairs with a real agent over a real tether-relay,
 // lists/inspects/executes/disconnects, and stops the daemon (task 12 manual
 // end-to-end acceptance, automated).
 func TestCLIChain(t *testing.T) {

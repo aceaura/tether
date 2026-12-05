@@ -47,13 +47,13 @@ func TestMain(m *testing.M) {
 	}
 	relayBin = filepath.Join(dir, "tether-relay"+ext)
 	agentBin = filepath.Join(dir, "tether-agent"+ext)
-	cliBin = filepath.Join(dir, "tether"+ext)
-	daemonBin = filepath.Join(dir, "tetherd"+ext)
+	cliBin = filepath.Join(dir, "tether-control"+ext)
+	daemonBin = filepath.Join(dir, "tether-control-daemon"+ext)
 	for _, b := range []struct{ out, pkg string }{
 		{relayBin, "./cmd/tether-relay"},
 		{agentBin, "./cmd/tether-agent"},
-		{cliBin, "./cmd/tether"},
-		{daemonBin, "./cmd/tetherd"},
+		{cliBin, "./cmd/tether-control"},
+		{daemonBin, "./cmd/tether-control-daemon"},
 	} {
 		cmd := exec.Command("go", "build", "-o", b.out, b.pkg)
 		cmd.Dir = root

@@ -15,7 +15,7 @@ build_matrix() {
     darwin/amd64 darwin/arm64
     linux/amd64 linux/arm64
   )
-  local bins=(tether-agent tetherd tether)
+  local bins=(tether-agent tether-control-daemon tether-control)
   for t in "${targets[@]}"; do
     local os="${t%/*}" arch="${t#*/}"
     for b in "${bins[@]}"; do
@@ -45,7 +45,7 @@ build_lambda() {
 
 checksums() {
   # Explicit list: a bare ./* would hash the half-written SHA256SUMS and stray local builds.
-  (cd "$DIST" && sha256sum ./tether-agent-* ./tetherd-* ./tether-darwin-* ./tether-linux-* ./tether-windows-* ./relay-lambda.zip > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
+  (cd "$DIST" && sha256sum ./tether-agent-* ./tether-control-daemon-* ./tether-control-* ./relay-lambda.zip > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
   echo "[ok] $DIST/SHA256SUMS"
 }
 

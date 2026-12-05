@@ -28,7 +28,7 @@ func runLs(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
 	defer cancel()
 	if err := c.Call(callCtx, "ls", nil, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if *asJSON {
@@ -37,7 +37,7 @@ func runLs(ctx context.Context, args []string) int {
 		return ExitOK
 	}
 	if len(out.Sessions) == 0 {
-		fmt.Println("no sessions — run: tether connect <code>")
+		fmt.Println("no sessions — run: tether-control connect <code>")
 		return ExitOK
 	}
 	fmt.Print(FormatSessions(out.Sessions))

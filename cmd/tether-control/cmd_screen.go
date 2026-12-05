@@ -38,7 +38,7 @@ func callScreen(ctx context.Context, c *daemon.Client, params map[string]any, ou
 func runScreen(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("screen", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
-	monitor := fs.Int("monitor", 0, "monitor index (see tether info)")
+	monitor := fs.Int("monitor", 0, "monitor index (see tether-control info)")
 	level := fs.Int("level", 0, "quality level 0..3 (higher = larger, max 4MiB)")
 	out := fs.String("o", "", "output PNG path (default tether-screen-<unixts>.png)")
 	asJSON := fs.Bool("json", false, "print metadata as JSON")
@@ -46,7 +46,7 @@ func runScreen(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 	if *level < 0 || *level > proto.MaxScreenLevel {
-		fmt.Fprintf(os.Stderr, "tether screen: -level must be 0..%d\n", proto.MaxScreenLevel)
+		fmt.Fprintf(os.Stderr, "tether-control screen: -level must be 0..%d\n", proto.MaxScreenLevel)
 		return ExitUsage
 	}
 
@@ -61,11 +61,11 @@ func runScreen(ctx context.Context, args []string) int {
 	}
 	cp, err := screenCaps(ctx, c, t)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if !cp.Screen.Supported {
-		fmt.Fprintf(os.Stderr, "tether screen: unsupported on remote: %s\n", reasonOrDash(cp.Screen.Reason))
+		fmt.Fprintf(os.Stderr, "tether-control screen: unsupported on remote: %s\n", reasonOrDash(cp.Screen.Reason))
 		return ExitRejected
 	}
 
@@ -73,11 +73,11 @@ func runScreen(ctx context.Context, args []string) int {
 	defer cancel()
 	var res proto.ScreenResult
 	if err := screenCall(callCtx, c, map[string]any{"target": t, "monitor": *monitor, "level": *level, "client": clientID()}, &res); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if res.Rejected != "" {
-		fmt.Fprintf(os.Stderr, "tether screen: rejected: %s\n", res.Rejected)
+		fmt.Fprintf(os.Stderr, "tether-control screen: rejected: %s\n", res.Rejected)
 		return ExitRejected
 	}
 
@@ -90,7 +90,7 @@ func runScreen(ctx context.Context, args []string) int {
 		return code
 	}
 	if err := writeScreenPNG(raw, path); err != nil {
-		fmt.Fprintf(os.Stderr, "tether screen: write %s: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "tether-control screen: write %s: %v\n", path, err)
 		return ExitIO
 	}
 	if *asJSON {
@@ -109,12 +109,12 @@ func runScreen(ctx context.Context, args []string) int {
 func decodeScreen(res proto.ScreenResult) ([]byte, int) {
 	raw, err := base64.StdEncoding.DecodeString(res.PNG)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tether screen: integrity: bad base64: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tether-control screen: integrity: bad base64: %v\n", err)
 		return nil, ExitIntegrity
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != res.SHA256 {
-		fmt.Fprintln(os.Stderr, "tether screen: integrity mismatch (sha256); file not written")
+		fmt.Fprintln(os.Stderr, "tether-control screen: integrity mismatch (sha256); file not written")
 		return nil, ExitIntegrity
 	}
 	return raw, ExitOK

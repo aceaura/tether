@@ -15,8 +15,8 @@ import (
 )
 
 // Endpoint returns the Unix socket path. TETHER_HOME (test redirect) wins;
-// otherwise $XDG_RUNTIME_DIR/tether/tetherd.sock, falling back to
-// ~/.tether/tetherd.sock (requirement 11A.2).
+// otherwise $XDG_RUNTIME_DIR/tether/tether-control-daemon.sock, falling back to
+// ~/.tether/tether-control-daemon.sock (requirement 11A.2).
 func Endpoint() string {
 	if os.Getenv("TETHER_HOME") == "" {
 		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {

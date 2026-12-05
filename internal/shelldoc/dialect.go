@@ -160,7 +160,7 @@ func For(f caps.Family) (Dialect, bool) {
 }
 
 // Render prints a human-readable dialect table covering only the families
-// actually present on the remote (used by `tether info --shells`).
+// actually present on the remote (used by `tether-control info --shells`).
 func Render(shells []caps.Shell) string {
 	present := map[caps.Family][]caps.Shell{}
 	var unknown []caps.Shell

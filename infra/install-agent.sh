@@ -84,4 +84,4 @@ if [ "$NEEDS_PATH_EXPORT" = 1 ]; then
 else
   echo "    tether-agent -relay '$RELAY'"
 fi
-echo "It prints a pair code; on your local machine run: tether connect <code>"
+echo "It prints a pair code; on your local machine run: tether-control connect <code>"

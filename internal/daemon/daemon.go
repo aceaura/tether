@@ -4,17 +4,20 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/transport/wss"
 )
 
 // Local-endpoint and lifecycle constants (requirements.md constant table).
 const (
 	// SocketName is the Unix socket file name.
-	SocketName = "tetherd.sock"
+	SocketName = "tether-control-daemon.sock"
 	// PipePrefix is the Windows named-pipe prefix; the user SID is appended.
 	PipePrefix = `\\.\pipe\tether-`
 	// StartupTimeout bounds how long the CLI waits for the daemon to be ready.
@@ -36,10 +39,11 @@ type Options struct {
 	OnReady func()
 }
 
-// Daemon is the running tetherd: a session pool behind a local endpoint.
+// Daemon is the running tether-control-daemon: a session pool behind a local endpoint.
 type Daemon struct {
 	pool         *Pool
 	opt          Options
+	audit        *Audit
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
 }
@@ -56,6 +60,12 @@ func Run(ctx context.Context, opt Options) error {
 	defer cancel()
 
 	d := &Daemon{pool: NewPool(), opt: opt, shutdownCh: make(chan struct{})}
+	audit, err := NewAudit(config.ClientAuditPath())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tether-control-daemon: controller audit unavailable: %v\n", err)
+	}
+	d.audit = audit
+	defer func() { _ = audit.Close() }()
 	if opt.OnReady != nil {
 		opt.OnReady()
 	}
@@ -154,7 +164,7 @@ func (d *Daemon) triggerShutdown() {
 
 // connect pairs a new session and adds it to the pool (connect RPC).
 func (d *Daemon) connect(ctx context.Context, code, name, relay string) (SessionInfo, error) {
-	s, err := Connect(ctx, ConnectOptions{Code: code, Name: name, Relay: relay, WSS: d.opt.WSS})
+	s, err := Connect(ctx, ConnectOptions{Code: code, Name: name, Relay: relay, WSS: d.opt.WSS, Audit: d.audit})
 	if err != nil {
 		return SessionInfo{}, err
 	}

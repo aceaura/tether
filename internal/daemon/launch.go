@@ -13,23 +13,23 @@ import (
 	"github.com/aceaura/tether/internal/config"
 )
 
-// spawnCommand builds the detached tetherd command. It is a package variable
-// so tests can substitute a helper process; production locates the tetherd
-// binary next to the CLI or on PATH.
+// spawnCommand builds the detached tether-control-daemon command. It is a package
+// variable so tests can substitute a helper process; production locates the
+// tether-control-daemon binary next to the CLI or on PATH.
 var spawnCommand = defaultSpawnCommand
 
 func defaultSpawnCommand() (*exec.Cmd, error) {
-	path, err := findTetherd()
+	path, err := findDaemonBinary()
 	if err != nil {
 		return nil, err
 	}
 	return exec.Command(path), nil
 }
 
-func findTetherd() (string, error) {
-	name := "tetherd"
+func findDaemonBinary() (string, error) {
+	name := "tether-control-daemon"
 	if runtime.GOOS == "windows" {
-		name = "tetherd.exe"
+		name = "tether-control-daemon.exe"
 	}
 	if exe, err := os.Executable(); err == nil {
 		cand := filepath.Join(filepath.Dir(exe), name)
@@ -40,7 +40,7 @@ func findTetherd() (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	return "", fmt.Errorf("tetherd binary not found next to tether or on PATH")
+	return "", fmt.Errorf("tether-control-daemon binary not found next to tether-control or on PATH")
 }
 
 // Ensure is the CLI-side entry point: it returns a connected RPC client,
@@ -87,7 +87,7 @@ func dialClient(ctx context.Context) (*Client, error) {
 	return c, nil
 }
 
-// spawn starts tetherd detached from the CLI (Unix setsid, Windows
+// spawn starts tether-control-daemon detached from the CLI (Unix setsid, Windows
 // DETACHED_PROCESS), logging to config.DaemonLogPath().
 func spawn() error {
 	cmd, err := spawnCommand()

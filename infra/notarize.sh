@@ -15,7 +15,7 @@ TEAM_ID="${APPLE_TEAM_ID:?set APPLE_TEAM_ID}"
 IDENTITY="${APPLE_SIGN_IDENTITY:-Developer ID Application}"
 
 for arch in amd64 arm64; do
-  for bin in tether-agent tetherd tether; do
+  for bin in tether-agent tether-control-daemon tether-control; do
     f="$DIST/${bin}-darwin-${arch}"
     [ -f "$f" ] || { echo "missing $f — run infra/build.sh first" >&2; exit 1; }
     codesign --force --options runtime --timestamp \

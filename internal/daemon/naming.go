@@ -1,4 +1,4 @@
-// Package daemon implements tetherd, the per-user local session daemon.
+// Package daemon implements tether-control-daemon, the per-user local session daemon.
 package daemon
 
 import (

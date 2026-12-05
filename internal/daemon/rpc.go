@@ -164,6 +164,7 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 			Target  string          `json:"target"`
 			Events  json.RawMessage `json:"events"`
 			Client  string          `json:"client,omitempty"`
+			Purpose string          `json:"purpose,omitempty"`
 			Timeout int             `json:"timeout,omitempty"`
 		}
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -177,7 +178,7 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 		if err := json.Unmarshal(p.Events, &ev); err != nil {
 			return errResponse(r.ID, &RPCError{Code: CodeInternal, Message: "bad events: " + err.Error()})
 		}
-		res, err := s.Input(ctx, proto.Input{Events: ev, Client: p.Client, Timeout: p.Timeout})
+		res, err := s.Input(ctx, proto.Input{Events: ev, Client: p.Client, Purpose: p.Purpose, Timeout: p.Timeout})
 		if err != nil {
 			return errResponse(r.ID, err)
 		}

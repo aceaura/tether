@@ -22,12 +22,12 @@ func runConnect(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 	if rawCode == "" || extra || len(fs.Args()) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: tether connect <code> [--name N] [--relay URL]")
+		fmt.Fprintln(os.Stderr, "usage: tether-control connect <code> [--name N] [--relay URL]")
 		return ExitUsage
 	}
 	code, err := crypto.NormalizePairCode(rawCode)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return ExitUsage
 	}
 	c, ec := ensureClient(ctx)
@@ -41,7 +41,7 @@ func runConnect(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, daemon.StartupTimeout+daemon.RPCTimeout)
 	defer cancel()
 	if err := c.Call(callCtx, "connect", params, &info); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	fmt.Printf("connected: %s (sid %s)\n", info.Name, info.SID)
@@ -49,7 +49,7 @@ func runConnect(ctx context.Context, args []string) int {
 	if info.ShellRecommended != "" {
 		fmt.Printf("  recommended shell: %s (default %s)\n", info.ShellRecommended, info.ShellDefault)
 	}
-	fmt.Println("  next: tether info --shells --target", info.Name)
+	fmt.Println("  next: tether-control info --shells --target", info.Name)
 	return ExitOK
 }
 

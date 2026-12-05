@@ -9,7 +9,7 @@ import (
 )
 
 // ErrNoSession means the pool is empty or the target matched nothing.
-var ErrNoSession = errors.New("no_session: no matching session (run 'tether connect <code>')")
+var ErrNoSession = errors.New("no_session: no matching session (run 'tether-control connect <code>')")
 
 // ErrAmbiguousTarget means several sessions match and none was chosen.
 var ErrAmbiguousTarget = errors.New("ambiguous_target: multiple sessions match; specify --target")

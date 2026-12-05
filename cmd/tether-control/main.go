@@ -1,5 +1,5 @@
-// Command tether is the local CLI for the tether remote command bridge. It
-// talks to the per-user tetherd daemon over a local socket/pipe and never holds
+// Command tether-control is the local CLI for the tether remote command bridge. It
+// talks to the per-user tether-control-daemon over a local socket/pipe and never holds
 // session keys itself (design §11).
 package main
 
@@ -84,23 +84,23 @@ func run(args []string) int {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `tether — cross-platform remote command bridge
+	fmt.Fprint(os.Stderr, `tether-control — cross-platform remote command bridge
 
 usage:
-  tether connect <code> [--name N] [--relay URL]
-  tether ls [--json]
-  tether info [--target N] [--json] [--shells]
-  tether status [--target N]
-  tether exec [--target N] [--shell S] [--cwd D] [--timeout N] [--no-wait] -- <cmd...>
-  tether input [--target N] [--json] -- <event...>
-  tether screen [--target N] [--monitor I] [--level 0..3] [--o FILE] [--json]
-  tether disconnect [--target N] [--all]
-  tether hold [--target N] [--ttl 5m]
-  tether release [--target N] [--token T]
-  tether doctor
-  tether daemon            # run the daemon in the foreground (debug)
-  tether daemon-stop
-  tether version
+  tether-control connect <code> [--name N] [--relay URL]
+  tether-control ls [--json]
+  tether-control info [--target N] [--json] [--shells]
+  tether-control status [--target N]
+  tether-control exec [--target N] [--shell S] [--cwd D] [--timeout N] [--no-wait] -- <cmd...>
+  tether-control input [--target N] [--json] -- <event...>
+  tether-control screen [--target N] [--monitor I] [--level 0..3] [--o FILE] [--json]
+  tether-control disconnect [--target N] [--all]
+  tether-control hold [--target N] [--ttl 5m]
+  tether-control release [--target N] [--token T]
+  tether-control doctor
+  tether-control daemon            # run the daemon in the foreground (debug)
+  tether-control daemon-stop
+  tether-control version
 `)
 }
 
@@ -149,7 +149,7 @@ func execExitCode(r proto.Result, err error) int {
 func ensureClient(ctx context.Context) (*daemon.Client, int) {
 	c, err := daemon.Ensure(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return nil, exitCodeForError(err)
 	}
 	return c, ExitOK
@@ -172,7 +172,7 @@ func resolveTarget(ctx context.Context, c *daemon.Client, flagTarget string) (st
 	}
 	switch len(out.Sessions) {
 	case 0:
-		fmt.Fprintln(os.Stderr, "session pool is empty — run: tether connect <code>")
+		fmt.Fprintln(os.Stderr, "session pool is empty — run: tether-control connect <code>")
 		return "", ExitEmptyPool
 	case 1:
 		return out.Sessions[0].Name, ExitOK
@@ -213,7 +213,7 @@ func runDaemon(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := daemon.Run(ctx, daemon.Options{}); err != nil {
-		fmt.Fprintln(os.Stderr, "tether daemon:", err)
+		fmt.Fprintln(os.Stderr, "tether-control daemon:", err)
 		return ExitDaemon
 	}
 	return ExitOK
@@ -227,7 +227,7 @@ func runDaemonStop(ctx context.Context) int {
 	}
 	defer c.Close()
 	if err := c.Call(ctx, "shutdown", nil, nil); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	fmt.Println("daemon stopped")

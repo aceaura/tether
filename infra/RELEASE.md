@@ -11,7 +11,7 @@ bash infra/build.sh v0.1.0
 
 产出（`dist/`）：
 
-- 6 目标 × 3 二进制：`{tether-agent,tetherd,tether}-{windows,darwin,linux}-{amd64,arm64}`
+- 6 目标 × 3 二进制：`{tether-agent,tether-control-daemon,tether-control}-{windows,darwin,linux}-{amd64,arm64}`
   （Windows 带 `.exe`），全部 `CGO_ENABLED=0 -trimpath`。
 - `relay-lambda.zip`：Lambda `bootstrap`（linux/arm64，provided.al2023）。
 - `SHA256SUMS`：对 `dist/` 内全部产物逐一 sha256。

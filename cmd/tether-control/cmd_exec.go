@@ -23,12 +23,12 @@ func runExec(ctx context.Context, args []string) int {
 		}
 	}
 	if sep < 0 {
-		fmt.Fprintln(os.Stderr, "usage: tether exec [flags] -- <cmd...>  (the -- separator is required)")
+		fmt.Fprintln(os.Stderr, "usage: tether-control exec [flags] -- <cmd...>  (the -- separator is required)")
 		return ExitUsage
 	}
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
-	shell := fs.String("shell", "", "remote shell name (see tether info --shells)")
+	shell := fs.String("shell", "", "remote shell name (see tether-control info --shells)")
 	cwd := fs.String("cwd", "", "remote working directory")
 	timeout := fs.Int("timeout", 0, "command timeout in seconds")
 	noWait := fs.Bool("no-wait", false, "fail immediately if the session is busy")
@@ -37,7 +37,7 @@ func runExec(ctx context.Context, args []string) int {
 	}
 	cmdParts := args[sep+1:]
 	if len(cmdParts) == 0 {
-		fmt.Fprintln(os.Stderr, "tether exec: empty command after --")
+		fmt.Fprintln(os.Stderr, "tether-control exec: empty command after --")
 		return ExitUsage
 	}
 	cmd := strings.Join(cmdParts, " ")
@@ -71,7 +71,7 @@ func runExec(ctx context.Context, args []string) int {
 
 	var res proto.Result
 	if err := c.Call(callCtx, "exec", params, &res); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	fmt.Println(FormatResult(res))

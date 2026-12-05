@@ -20,5 +20,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
-            dist/tether-agent-* dist/tetherd-* dist/tether-darwin-* dist/tether-linux-* dist/tether-windows-* \
+            dist/tether-agent-* dist/tether-control-daemon-* dist/tether-control-* \
             dist/relay-lambda.zip dist/SHA256SUMS infra/install.sh infra/install.ps1

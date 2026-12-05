@@ -35,7 +35,7 @@ func runStatus(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
 	defer cancel()
 	if err := c.Call(callCtx, "status", map[string]string{"target": t}, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	age := time.Duration(out.LastHBAgeMS) * time.Millisecond
@@ -43,7 +43,7 @@ func runStatus(ctx context.Context, args []string) int {
 	fmt.Printf("  last heartbeat: %s ago\n", age.Round(time.Second))
 	fmt.Printf("  uptime: %ds  ttl_left: %ds\n", out.UptimeS, out.TTLLeftS)
 	if out.State == "OFFLINE" {
-		fmt.Println("  session offline — re-pair: tether connect <code>")
+		fmt.Println("  session offline — re-pair: tether-control connect <code>")
 	}
 	return ExitOK
 }

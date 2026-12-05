@@ -34,7 +34,7 @@ func runInfo(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
 	defer cancel()
 	if err := c.Call(callCtx, "info", map[string]string{"target": t}, &manifest); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	switch {

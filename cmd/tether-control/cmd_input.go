@@ -33,24 +33,25 @@ func runInput(ctx context.Context, args []string) int {
 		}
 	}
 	if sep < 0 {
-		fmt.Fprintln(os.Stderr, "usage: tether input [flags] -- <event...>  (the -- separator is required)")
+		fmt.Fprintln(os.Stderr, "usage: tether-control input [flags] -- <event...>  (the -- separator is required)")
 		return ExitUsage
 	}
 	fs := flag.NewFlagSet("input", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
+	purpose := fs.String("purpose", "", "what this input is for, in plain words (shown in both logs instead of the raw events)")
 	asJSON := fs.Bool("json", false, "print result as JSON")
 	if err := fs.Parse(args[:sep]); err != nil {
 		return ExitUsage
 	}
 	tokens := args[sep+1:]
 	if len(tokens) == 0 {
-		fmt.Fprintln(os.Stderr, "tether input: empty event list after --")
+		fmt.Fprintln(os.Stderr, "tether-control input: empty event list after --")
 		return ExitUsage
 	}
 	// Syntax parses locally before any daemon contact (requirement 8.2).
 	ev, err := inputspec.ParseEvents(tokens)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tether input:", err)
+		fmt.Fprintln(os.Stderr, "tether-control input:", err)
 		return ExitUsage
 	}
 
@@ -65,27 +66,27 @@ func runInput(ctx context.Context, args []string) int {
 	}
 	cp, err := inputCaps(ctx, c, t)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if !cp.Input.Supported {
-		fmt.Fprintf(os.Stderr, "tether input: unsupported on remote: %s\n", reasonOrDash(cp.Input.Reason))
+		fmt.Fprintf(os.Stderr, "tether-control input: unsupported on remote: %s\n", reasonOrDash(cp.Input.Reason))
 		return ExitRejected
 	}
 	if err := inputspec.Validate(ev, virtualRectOf(cp)); err != nil {
-		fmt.Fprintln(os.Stderr, "tether input:", err)
+		fmt.Fprintln(os.Stderr, "tether-control input:", err)
 		return ExitUsage
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(proto.MaxOpTimeout)*time.Second+daemon.ResultWaitBuffer+daemon.RPCTimeout)
 	defer cancel()
 	var res proto.InputResult
-	if err := inputCall(callCtx, c, map[string]any{"target": t, "events": ev, "client": clientID()}, &res); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+	if err := inputCall(callCtx, c, map[string]any{"target": t, "events": ev, "client": clientID(), "purpose": proto.ClampPurpose(*purpose)}, &res); err != nil {
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if res.Rejected != "" {
-		fmt.Fprintf(os.Stderr, "tether input: rejected: %s\n", res.Rejected)
+		fmt.Fprintf(os.Stderr, "tether-control input: rejected: %s\n", res.Rejected)
 		return ExitRejected
 	}
 	if *asJSON {

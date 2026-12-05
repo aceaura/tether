@@ -10,7 +10,7 @@ import (
 )
 
 // runHold acquires (or renews) the exclusive harness hold on a target
-// (design §9.7): tether hold --target X [--ttl 5m].
+// (design §9.7): tether-control hold --target X [--ttl 5m].
 func runHold(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
@@ -40,7 +40,7 @@ func runHold(ctx context.Context, args []string) int {
 		ExpiresAt string `json:"expires_at"`
 	}
 	if err := c.Call(callCtx, "hold", params, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	fmt.Printf("token: %s\nexpires_at: %s\n", out.Token, out.ExpiresAt)

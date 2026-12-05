@@ -37,7 +37,7 @@ func runDisconnect(ctx context.Context, args []string) int {
 	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
 	defer cancel()
 	if err := c.Call(callCtx, "disconnect", map[string]any{"target": t, "all": *all}, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "tether:", err)
+		fmt.Fprintln(os.Stderr, "tether-control:", err)
 		return exitCodeForError(err)
 	}
 	if len(out.Closed) == 0 {

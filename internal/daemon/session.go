@@ -2,15 +2,18 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/thumb"
 	"github.com/aceaura/tether/internal/transport"
 	"github.com/aceaura/tether/internal/transport/wss"
 	"github.com/aceaura/tether/internal/wire"
@@ -26,6 +29,7 @@ type ConnectOptions struct {
 	Name  string      // desired local alias; "" derives from remote hostname
 	Relay string      // relay URL or tether1 token; "" uses configured default
 	WSS   wss.Options // transport tunables (tests inject short backoff)
+	Audit *Audit      // controller-side audit sink; nil disables logging
 }
 
 // Session is one paired remote held by the daemon: it owns the transport,
@@ -37,6 +41,7 @@ type Session struct {
 	secret string
 	name   string
 	queue  *Queue
+	audit  *Audit
 
 	recvCtx    context.Context
 	recvCancel context.CancelFunc
@@ -85,6 +90,7 @@ func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
 		secret:        info.Session.HMACSecret(),
 		name:          opt.Name,
 		queue:         NewQueue(MaxQueueDepth),
+		audit:         opt.Audit,
 		recvCtx:       rctx,
 		recvCancel:    cancel,
 		done:          make(chan struct{}),
@@ -103,6 +109,9 @@ func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
 	if s.name == "" {
 		s.name = DeriveName(s.Caps().Hostname)
 	}
+	c := s.Caps()
+	s.audit.Logf("START sid=%s name=%s host=%s policy=%s mode=%s os=%s arch=%s shell=%s",
+		s.sid, s.name, c.Hostname, c.Policy, c.Mode, c.OS, c.Arch, c.ShellRecommended)
 	return s, nil
 }
 
@@ -199,15 +208,26 @@ func (s *Session) Exec(ctx context.Context, c proto.Command, noWait bool) (proto
 	if err != nil {
 		return proto.Result{}, err
 	}
+	s.audit.Logf("SEND cmd id=%s client=%s shell=%s cwd=%s timeout=%ds\n  cmd: %s",
+		c.ID, c.Client, c.Shell, c.Cwd, c.Timeout, strings.ReplaceAll(c.Cmd, "\n", "\n  "))
 	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindCmd, Body: body}); err != nil {
+		s.audit.Logf("ERROR send cmd id=%s: %v", c.ID, err)
 		return proto.Result{}, err
 	}
 	select {
 	case res := <-ch:
+		if res.Rejected != "" {
+			s.audit.Logf("REJECTED id=%s reason=%q", res.ID, res.Rejected)
+		} else {
+			s.audit.Logf("RECV res id=%s exit=%d dur=%dms truncated=%v timed_out=%v",
+				res.ID, res.ExitCode, res.DurationMs, res.Truncated, res.TimedOut)
+		}
 		return res, nil
 	case <-s.done:
+		s.audit.Logf("ERROR cmd id=%s: session offline", c.ID)
 		return proto.Result{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
 	case <-waitCtx.Done():
+		s.audit.Logf("ERROR cmd id=%s: timed out waiting for result", c.ID)
 		return proto.Result{}, fmt.Errorf("timed out waiting for result of command %s (agent offline? run status)", c.ID)
 	}
 }
@@ -245,15 +265,26 @@ func (s *Session) Input(ctx context.Context, c proto.Input) (proto.InputResult, 
 	if err != nil {
 		return proto.InputResult{}, err
 	}
+	purpose := proto.ClampPurpose(c.Purpose)
+	s.audit.Logf("SEND input id=%s client=%s events=%d purpose=%q", c.ID, c.Client, len(c.Events), purpose)
 	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindInput, Body: body}); err != nil {
+		s.audit.Logf("ERROR send input id=%s: %v", c.ID, err)
 		return proto.InputResult{}, err
 	}
 	select {
 	case res := <-ch:
+		if res.Rejected != "" {
+			s.audit.Logf("REJECTED id=%s reason=%q", res.ID, res.Rejected)
+		} else {
+			s.audit.Logf("EXEC input id=%s injected=%d dur=%dms purpose=%q",
+				res.ID, res.Injected, res.DurationMs, purpose)
+		}
 		return res, nil
 	case <-s.done:
+		s.audit.Logf("ERROR input id=%s: session offline", c.ID)
 		return proto.InputResult{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
 	case <-waitCtx.Done():
+		s.audit.Logf("ERROR input id=%s: timed out waiting for result", c.ID)
 		return proto.InputResult{}, fmt.Errorf("timed out waiting for result of input %s (agent offline? run status)", c.ID)
 	}
 }
@@ -290,15 +321,39 @@ func (s *Session) Screen(ctx context.Context, c proto.Screen) (proto.ScreenResul
 	if err != nil {
 		return proto.ScreenResult{}, err
 	}
+	s.audit.Logf("SEND screen id=%s client=%s monitor=%d level=%d", c.ID, c.Client, c.Monitor, c.Level)
 	if err := s.tr.Send(waitCtx, transport.Envelope{Kind: transport.KindScreen, Body: body}); err != nil {
+		s.audit.Logf("ERROR send screen id=%s: %v", c.ID, err)
 		return proto.ScreenResult{}, err
 	}
 	select {
 	case res := <-ch:
+		if res.Rejected != "" {
+			s.audit.Logf("REJECTED id=%s reason=%q", res.ID, res.Rejected)
+			return res, nil
+		}
+		raw, derr := base64.StdEncoding.DecodeString(res.PNG)
+		thumbPath := ""
+		if derr == nil {
+			name := res.SHA256
+			if len(name) > 12 {
+				name = name[:12]
+			}
+			if name == "" {
+				name = res.ID
+			}
+			if p, terr := thumb.Save(raw, config.ScreenDir(), name); terr == nil {
+				thumbPath = p
+			}
+		}
+		s.audit.Logf("EXEC screen id=%s level=%d bytes=%d sha=%.12s %dx%d monitor=%d dur=%dms thumb=%q",
+			res.ID, res.Level, len(raw), res.SHA256, res.Width, res.Height, res.Monitor, res.DurationMs, thumbPath)
 		return res, nil
 	case <-s.done:
+		s.audit.Logf("ERROR screen id=%s: session offline", c.ID)
 		return proto.ScreenResult{}, fmt.Errorf("%w: session offline, re-pair required", transport.ErrClosed)
 	case <-waitCtx.Done():
+		s.audit.Logf("ERROR screen id=%s: timed out waiting for result", c.ID)
 		return proto.ScreenResult{}, fmt.Errorf("timed out waiting for result of screen %s (agent offline? run status)", c.ID)
 	}
 }
@@ -402,12 +457,16 @@ func (s *Session) recvLoop() {
 
 func (s *Session) markClosed(reason string) {
 	s.mu.Lock()
-	if !s.closed {
+	first := !s.closed
+	if first {
 		s.closed = true
 		s.closeWhy = reason
 	}
 	s.hold = nil // session close clears the hold (design §9.7)
 	s.mu.Unlock()
+	if first {
+		s.audit.Logf("BYE reason=%q", reason)
+	}
 }
 
 // Status returns the session summary with ONLINE/STALE/OFFLINE judged against
