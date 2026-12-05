@@ -11,3 +11,5 @@ tether-secret
 
 # local planning artifacts
 .kiro/
+client/assets/bin/
+client/.smoke/
