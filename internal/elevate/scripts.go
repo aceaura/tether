@@ -67,9 +67,14 @@ func runCmd(binary string, args []string, env map[string]string, logPath string)
 // launchPs1 runs runCmd inside the elevated context and records pid + exit
 // code, which a non-elevated parent cannot query.
 func launchPs1(dir string) string {
-	cmd := psQuote(filepath.Join(dir, "run.cmd"))
-	pid := psQuote(filepath.Join(dir, "pid.txt"))
-	exit := psQuote(filepath.Join(dir, "exit.txt"))
+	// PowerShell only ever reads this on Windows, so the paths are written with
+	// backslashes regardless of the host the wrapper was generated on.
+	win := func(name string) string {
+		return psQuote(strings.ReplaceAll(filepath.Join(dir, name), "/", `\`))
+	}
+	cmd := win("run.cmd")
+	pid := win("pid.txt")
+	exit := win("exit.txt")
 	return "$ErrorActionPreference = 'Stop'\r\n" +
 		"$p = Start-Process -FilePath " + cmd + " -PassThru -WindowStyle Hidden\r\n" +
 		"Set-Content -LiteralPath " + pid + " -Value $p.Id\r\n" +
