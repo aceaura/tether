@@ -33,7 +33,8 @@ jobs:
           cache: true
       # pubspec declares assets/bin/<os>/ as asset directories, but they are
       # gitignored (release builds fill them via infra/build-desktop.sh).
-      - run: mkdir -p assets/bin/windows assets/bin/macos assets/bin/linux
+      # The job's default shell on windows-latest is PowerShell, not bash.
+      - run: New-Item -ItemType Directory -Force -Path assets/bin/windows, assets/bin/macos, assets/bin/linux
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
