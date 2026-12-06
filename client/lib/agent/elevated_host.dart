@@ -198,11 +198,6 @@ class ElevatedHost implements AgentHost {
     _finish(code);
   }
 
-  /// The elevated agent has no stdin pipe, so it runs with policy auto and
-  /// never asks for a y/n key.
-  @override
-  void writeKey(String key) {}
-
   @override
   void kill() {
     if (_exited || _killRequested) return;

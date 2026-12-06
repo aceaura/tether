@@ -31,12 +31,23 @@ const (
 	OutboxMaxItems    = 2048
 	SessionGrace      = 10 * time.Minute
 	HelloMaxPerIP     = 20
-	PairCodeTTL       = 5 * time.Minute
+	// LeaseSec is the lease of a long session (hello.long=true): instead of
+	// the fixed ttl+grace expiry it holds exp = now+LeaseSec and renews it on
+	// activity (data / ping / resume) whenever less than half is left.
+	LeaseSec = 2 * time.Hour
+	// DetachedGraceSec bounds how long a long session may stay fully detached
+	// (both roles without a connection) before its record is reclaimed.
+	DetachedGraceSec = 30 * time.Minute
+	// ConnectMaxPerIP bounds new WebSocket dials per IP window. It is a
+	// separate budget from hello frames so that long-session resume dials
+	// never eat the hello budget (requirement 4.5).
+	ConnectMaxPerIP = 60
+	PairCodeTTL     = 5 * time.Minute
 	// MinPairTTL / MaxPairTTL bound an agent-requested pair-code validity
 	// (hello.pttl). The floor keeps code rotation clear of the per-IP hello
 	// budget; the ceiling keeps a pending slot inside the idle window.
-	MinPairTTL = time.Minute
-	MaxPairTTL = 30 * time.Minute
+	MinPairTTL        = time.Minute
+	MaxPairTTL        = 30 * time.Minute
 	TicketBytes       = 32
 	defaultSessionTTL = 2 * time.Hour // agent.DefaultTTL when hello omits ttl
 	writeTimeout      = 5 * time.Second
@@ -56,6 +67,12 @@ type config struct {
 	helloMaxPerIP     int
 	outboxMaxItems    int
 	sweepInterval     time.Duration
+	// Long-session tunables (requirements 4.2 / 4.3 / 4.5). The names mirror
+	// the relay-lambda parameters (LeaseSec / DetachedGraceSec) but they are
+	// held as durations so tests can shrink them below one second.
+	leaseSec         time.Duration
+	detachedGraceSec time.Duration
+	connectMaxPerIP  int
 }
 
 func defaultConfig() config {
@@ -70,6 +87,9 @@ func defaultConfig() config {
 		helloMaxPerIP:     HelloMaxPerIP,
 		outboxMaxItems:    OutboxMaxItems,
 		sweepInterval:     sweepInterval,
+		leaseSec:          LeaseSec,
+		detachedGraceSec:  DetachedGraceSec,
+		connectMaxPerIP:   ConnectMaxPerIP,
 	}
 }
 
@@ -120,6 +140,7 @@ type pairSlot struct {
 	ttlSec   int64
 	attempts int
 	exp      time.Time
+	long     bool // hello.long: the agent asked for a long-lived session
 }
 
 type outboxItem struct {
@@ -141,6 +162,15 @@ type session struct {
 	created      time.Time
 	exp          time.Time
 	outbox       map[string][]outboxItem
+
+	// long marks a session created from hello.long=true: exp is a renewable
+	// lease (now+leaseSec) instead of the fixed ttl+grace deadline, and the
+	// record is only reclaimed once both roles stayed detached longer than
+	// detachedGraceSec (requirements 4.2 / 4.3).
+	long bool
+	// Per-role detach timestamps; zero while that role holds a connection.
+	agentDetachedSince  time.Time
+	clientDetachedSince time.Time
 }
 
 func (s *session) connFor(role string) *conn {
@@ -150,13 +180,42 @@ func (s *session) connFor(role string) *conn {
 	return s.client
 }
 
-func (s *session) setConn(role string, c *conn) {
+// setConn rebinds (or detaches) one role and keeps the per-role detach
+// clock in sync: attaching clears it, detaching starts it once.
+func (s *session) setConn(role string, c *conn, now time.Time) {
 	if role == "agent" {
 		s.agent = c
+		if c != nil {
+			s.agentDetachedSince = time.Time{}
+		} else if s.agentDetachedSince.IsZero() {
+			s.agentDetachedSince = now
+		}
 	} else {
 		s.client = c
+		if c != nil {
+			s.clientDetachedSince = time.Time{}
+		} else if s.clientDetachedSince.IsZero() {
+			s.clientDetachedSince = now
+		}
 	}
 	s.refreshState()
+}
+
+// detachedSinceBoth reports the moment the session became fully detached
+// (the later of the two per-role detach times), i.e. the start of the
+// grace window after which a long session is reclaimed.
+func (s *session) detachedSinceBoth() (time.Time, bool) {
+	if s.agent != nil || s.client != nil {
+		return time.Time{}, false
+	}
+	a, c := s.agentDetachedSince, s.clientDetachedSince
+	if a.IsZero() || c.IsZero() {
+		return time.Time{}, false
+	}
+	if c.After(a) {
+		return c, true
+	}
+	return a, true
 }
 
 func (s *session) refreshState() {
@@ -237,6 +296,19 @@ func (r *relay) handleWS(w http.ResponseWriter, req *http.Request) {
 	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
 		ip = host
 	}
+	if !r.connectAllowed(ip) {
+		// The dial budget is separate from the hello budget (requirement 4.5):
+		// a long session may dial often to resume without touching the hello
+		// allowance. Answer with a retryable err frame, never a bare close.
+		r.log(map[string]any{"route": "connect", "ip": ip, "action": "rate_limit", "result": wire.CodeRateLimited})
+		if b, err := wire.Encode(wire.Frame{T: wire.TypeErr, Code: wire.CodeRateLimited, Msg: "too many connections from this IP"}); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+			_ = ws.Write(ctx, websocket.MessageText, b)
+			cancel()
+		}
+		_ = ws.CloseNow()
+		return
+	}
 	r.serve(ws, ip)
 }
 
@@ -286,7 +358,7 @@ func (r *relay) disconnect(c *conn) {
 	sid, role, st := c.sid, c.role, c.state
 	if st == stateAuthed {
 		if s := r.sessions[c.sid]; s != nil && s.connFor(c.role) == c {
-			s.setConn(c.role, nil)
+			s.setConn(c.role, nil, r.now())
 		}
 	}
 	r.mu.Unlock()
@@ -318,6 +390,15 @@ func (r *relay) handleFrame(c *conn, b []byte) {
 	r.mu.Lock()
 	st := c.state
 	expired := r.now().After(c.authExp)
+	if expired && st == stateAuthed {
+		// A long session is not bound to a fixed deadline: its lease is
+		// renewed by activity and the record lives until both roles stayed
+		// detached past detachedGrace (requirement 4.2 / 4.3). Short-lived
+		// sessions keep the fixed authExp behaviour.
+		if s := r.sessions[c.sid]; s != nil && s.long {
+			expired = false
+		}
+	}
 	r.mu.Unlock()
 	if expired {
 		if st == stateAuthed {
@@ -442,7 +523,15 @@ func (r *relay) sweep() {
 		}
 	}
 	for sid, s := range r.sessions {
-		if !now.Before(s.exp) {
+		if s.long {
+			// Long sessions never expire on a fixed deadline: only the
+			// both-roles-detached grace reclaims them (requirement 4.3).
+			if since, ok := s.detachedSinceBoth(); ok && now.Sub(since) > r.cfg.detachedGraceSec {
+				delete(r.sessions, sid)
+				expired = append(expired, s)
+				continue
+			}
+		} else if !now.Before(s.exp) {
 			delete(r.sessions, sid)
 			expired = append(expired, s)
 			continue
@@ -514,6 +603,43 @@ func (r *relay) helloAllowed(ip string) bool {
 	}
 	e.count++
 	return e.count <= r.cfg.helloMaxPerIP
+}
+
+// connectAllowed counts every new WebSocket dial per IP window
+// (connectMaxPerIP). The dial budget is deliberately separate from the hello
+// frame budget: resume frames never consume hello allowance, and a long
+// session that redials to resume must not be able to starve hello
+// (requirement 4.5).
+func (r *relay) connectAllowed(ip string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := rlKey{ip, "connect"}
+	e := r.rl[k]
+	now := r.now()
+	if e == nil || !now.Before(e.exp) {
+		e = &rlEntry{exp: now.Add(r.cfg.ipRateWindow)}
+		r.rl[k] = e
+	}
+	e.count++
+	return e.count <= r.cfg.connectMaxPerIP
+}
+
+// renewLocked extends a long session's lease when less than half of it is
+// left (the same throttle relay-lambda applies through its conditional
+// UpdateItem). Callers must hold r.mu; short-lived sessions are untouched.
+func (r *relay) renewLocked(s *session, now time.Time) {
+	if s == nil || !s.long {
+		return
+	}
+	if s.exp.Sub(now) >= r.cfg.leaseSec/2 {
+		return
+	}
+	s.exp = now.Add(r.cfg.leaseSec)
+	for _, c := range []*conn{s.agent, s.client} {
+		if c != nil && !c.dead {
+			c.authExp = s.exp
+		}
+	}
 }
 
 // pairLimited reports whether the IP already burned its failed-pair budget.

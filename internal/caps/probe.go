@@ -296,6 +296,3 @@ func (p *prober) wslDistros(ctx context.Context) []string {
 	// UTF-16LE bytes survive the runner's string return type.
 	return parseWSLList([]byte(out))
 }
-
-// IsElevated reports whether this process runs with administrator / root rights.
-func IsElevated() bool { return isElevated() }

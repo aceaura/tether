@@ -14,7 +14,6 @@ import (
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/hid"
 	"github.com/aceaura/tether/internal/inputspec"
-	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/screencap"
 	"github.com/aceaura/tether/internal/transport"
@@ -69,9 +68,9 @@ func opsCaps(t *testing.T) caps.Capabilities {
 	return c
 }
 
-func newOpsAgent(t *testing.T, mode policy.Mode, h *opsHID, cp *opsCap) (*Agent, string) {
+func newOpsAgent(t *testing.T, h *opsHID, cp *opsCap) (*Agent, string) {
 	t.Helper()
-	return newTestAgent(t, newFakeTransport(), mode, func(o *Options) {
+	return newTestAgent(t, newFakeTransport(), func(o *Options) {
 		o.Caps = opsCaps(t)
 		o.HID = h
 		o.Cap = cp
@@ -98,7 +97,7 @@ func signedScreenLevel(monitor, level int) proto.Screen {
 
 func TestScreenLevelPassThroughAndEcho(t *testing.T) {
 	cp := &opsCap{sup: hid.Support{Supported: true}, png: []byte{0x89, 'P', 'N', 'G'}, w: 8, h: 8}
-	a, auditPath := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	a, auditPath := newOpsAgent(t, &opsHID{}, cp)
 	s := a.handleScreen(context.Background(), signedScreenLevel(0, 2))
 	if s.Rejected != "" || s.Level != 2 || cp.gotLevel != 2 {
 		t.Fatalf("level must pass through and echo: %+v gotLevel=%d", s, cp.gotLevel)
@@ -117,7 +116,7 @@ func TestScreenLevelPassThroughAndEcho(t *testing.T) {
 
 func TestScreenInvalidLevelZeroCapture(t *testing.T) {
 	cp := &opsCap{sup: hid.Support{Supported: true}, png: []byte{0x89, 'P', 'N', 'G'}, w: 8, h: 8}
-	a, _ := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	a, _ := newOpsAgent(t, &opsHID{}, cp)
 	for _, lvl := range []int{-1, proto.MaxScreenLevel + 1} {
 		s := a.handleScreen(context.Background(), signedScreenLevel(0, lvl))
 		if s.Rejected != "invalid_level" {
@@ -131,7 +130,7 @@ func TestScreenInvalidLevelZeroCapture(t *testing.T) {
 
 func TestInputValidateFirstZeroInjection(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}}
-	a, _ := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, _ := newOpsAgent(t, h, &opsCap{})
 	res := a.handleInput(context.Background(), signedInput([]proto.InputEvent{{Type: "key", Key: "bogus", Action: "down"}}))
 	if res.Rejected == "" || !strings.Contains(res.Rejected, "input_invalid") {
 		t.Fatalf("want input_invalid reject, got %+v", res)
@@ -141,9 +140,9 @@ func TestInputValidateFirstZeroInjection(t *testing.T) {
 	}
 }
 
-func TestInputHappyAndAuditRedaction(t *testing.T) {
+func TestInputHappyAndAuditTextPreview(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}}
-	a, auditPath := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, auditPath := newOpsAgent(t, h, &opsCap{})
 	ev, err := inputspec.ParseEvents([]string{"key:ctrl+a", "text:secretpw"})
 	if err != nil {
 		t.Fatal(err)
@@ -156,17 +155,17 @@ func TestInputHappyAndAuditRedaction(t *testing.T) {
 		t.Fatal("bad signature")
 	}
 	audit := auditContent(t, auditPath)
-	if strings.Contains(audit, "secretpw") {
-		t.Fatalf("audit leaked text: %s", audit)
+	if !strings.Contains(audit, `text "secretpw"`) {
+		t.Fatalf("audit missing text preview: %s", audit)
 	}
-	if !strings.Contains(audit, "text <8 runes>") {
-		t.Fatalf("audit missing rune count: %s", audit)
+	if strings.Contains(audit, "字符") {
+		t.Fatalf("short text must not report omitted characters: %s", audit)
 	}
 }
 
 func TestInputDedupe(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}}
-	a, _ := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, _ := newOpsAgent(t, h, &opsCap{})
 	c := signedInput([]proto.InputEvent{{Type: "key", Key: "a", Action: "down"}})
 	if r := a.handleInput(context.Background(), c); r.ID == "" {
 		t.Fatal("first dropped")
@@ -181,7 +180,7 @@ func TestInputDedupe(t *testing.T) {
 
 func TestOpsBusySharedWithExec(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}}
-	a, _ := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, _ := newOpsAgent(t, h, &opsCap{})
 	a.busy.Store(true)
 	a.runningID.Store("exec-running")
 	r := a.handleInput(context.Background(), signedInput([]proto.InputEvent{{Type: "key", Key: "a", Action: "down"}}))
@@ -196,23 +195,9 @@ func TestOpsBusySharedWithExec(t *testing.T) {
 	a.runningID.Store("")
 }
 
-func TestReadonlyInputRejectedScreenAllowed(t *testing.T) {
-	png := []byte{0x89, 'P', 'N', 'G'}
-	cp := &opsCap{sup: hid.Support{Supported: true}, png: png, w: 1920, h: 1080}
-	a, _ := newOpsAgent(t, policy.ModeReadonly, &opsHID{}, cp)
-	r := a.handleInput(context.Background(), signedInput([]proto.InputEvent{{Type: "key", Key: "a", Action: "down"}}))
-	if r.Rejected != "policy_readonly" {
-		t.Fatalf("readonly input: %+v", r)
-	}
-	s := a.handleScreen(context.Background(), signedScreen(0))
-	if s.Rejected != "" || s.ExitCode != 0 {
-		t.Fatalf("readonly screen must pass: %+v", s)
-	}
-}
-
 func TestInputBlocked(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}, err: hid.ErrBlocked}
-	a, _ := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, _ := newOpsAgent(t, h, &opsCap{})
 	r := a.handleInput(context.Background(), signedInput([]proto.InputEvent{{Type: "key", Key: "a", Action: "down"}}))
 	if r.Rejected != "input_blocked" {
 		t.Fatalf("blocked: %+v", r)
@@ -221,7 +206,7 @@ func TestInputBlocked(t *testing.T) {
 
 func TestInputMidFailureInjectedSoFar(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}, injected: 2, err: errors.New("xdotool gone")}
-	a, _ := newOpsAgent(t, policy.ModeAuto, h, &opsCap{})
+	a, _ := newOpsAgent(t, h, &opsCap{})
 	ev, _ := inputspec.ParseEvents([]string{"key:a", "key:b", "key:c"})
 	r := a.handleInput(context.Background(), signedInput(ev))
 	if r.ExitCode != 1 || r.Injected != 2 || r.Rejected != "" {
@@ -233,7 +218,7 @@ func TestInputMidFailureInjectedSoFar(t *testing.T) {
 }
 
 func TestInputUnsupportedCaps(t *testing.T) {
-	a, _ := newTestAgent(t, newFakeTransport(), policy.ModeAuto, func(o *Options) {
+	a, _ := newTestAgent(t, newFakeTransport(), func(o *Options) {
 		o.Caps = opsCaps(t)
 		o.Caps.Input = hid.Support{Supported: false, Reason: "wayland_unsupported"}
 		o.HID = &opsHID{}
@@ -247,7 +232,7 @@ func TestInputUnsupportedCaps(t *testing.T) {
 
 func TestScreenUnknownMonitor(t *testing.T) {
 	cp := &opsCap{sup: hid.Support{Supported: true}}
-	a, _ := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	a, _ := newOpsAgent(t, &opsHID{}, cp)
 	s := a.handleScreen(context.Background(), signedScreen(5))
 	if !strings.Contains(s.Rejected, "unknown_monitor") || cp.calls != 0 {
 		t.Fatalf("unknown monitor: %+v calls=%d", s, cp.calls)
@@ -256,7 +241,7 @@ func TestScreenUnknownMonitor(t *testing.T) {
 
 func TestScreenTooLarge(t *testing.T) {
 	cp := &opsCap{sup: hid.Support{Supported: true}, err: screencap.ErrScreenTooLarge}
-	a, _ := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	a, _ := newOpsAgent(t, &opsHID{}, cp)
 	s := a.handleScreen(context.Background(), signedScreen(0))
 	if s.Rejected != "screen_too_large" {
 		t.Fatalf("too large: %+v", s)
@@ -269,7 +254,7 @@ func TestScreenFullPNGNoTruncate(t *testing.T) {
 		raw[i] = byte(i)
 	}
 	cp := &opsCap{sup: hid.Support{Supported: true}, png: raw, w: 1920, h: 1080}
-	a, auditPath := newOpsAgent(t, policy.ModeAuto, &opsHID{}, cp)
+	a, auditPath := newOpsAgent(t, &opsHID{}, cp)
 	s := a.handleScreen(context.Background(), signedScreen(0))
 	if s.Rejected != "" {
 		t.Fatalf("screen rejected: %+v", s)
@@ -297,7 +282,7 @@ func TestScreenFullPNGNoTruncate(t *testing.T) {
 func TestShellModeRejectsOps(t *testing.T) {
 	h := &opsHID{sup: hid.Support{Supported: true}}
 	cp := &opsCap{sup: hid.Support{Supported: true}, png: []byte{0x89, 'P', 'N', 'G'}, w: 8, h: 8}
-	a, _ := newTestAgent(t, newFakeTransport(), policy.ModeAuto, func(o *Options) {
+	a, _ := newTestAgent(t, newFakeTransport(), func(o *Options) {
 		o.Caps = opsCaps(t)
 		o.Caps.Mode = "shell"
 		o.Caps.Input = hid.Support{Reason: "shell_mode"}
@@ -317,7 +302,7 @@ func TestShellModeRejectsOps(t *testing.T) {
 
 func TestUnknownKindDropped(t *testing.T) {
 	tr := newFakeTransport()
-	a, auditPath := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, auditPath := newTestAgent(t, tr, nil)
 	err := a.handleEnvelope(context.Background(), transport.Envelope{Kind: transport.Kind("bogus"), Body: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatalf("unknown kind must drop, not error: %v", err)
@@ -333,7 +318,7 @@ func TestUnknownKindDropped(t *testing.T) {
 func TestHandleEnvelopeInputRoundTrip(t *testing.T) {
 	tr := newFakeTransport()
 	h := &opsHID{sup: hid.Support{Supported: true}}
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, func(o *Options) {
+	a, _ := newTestAgent(t, tr, func(o *Options) {
 		o.Caps = opsCaps(t)
 		o.HID = h
 		o.Cap = &opsCap{}

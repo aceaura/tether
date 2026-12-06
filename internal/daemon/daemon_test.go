@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/crypto"
-	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/transport/stub"
 	"github.com/aceaura/tether/internal/transport/wss"
@@ -45,7 +43,7 @@ func testCaps() caps.Capabilities {
 	}
 	return caps.Capabilities{
 		OS: runtime.GOOS, Arch: runtime.GOARCH, User: "tester", Hostname: "testhost",
-		Policy: "auto", Shells: []caps.Shell{sh}, ShellDefault: sh.Name, ShellRecommended: sh.Name,
+		Shells: []caps.Shell{sh}, ShellDefault: sh.Name, ShellRecommended: sh.Name,
 		AgentVersion: "test", TTLLeftS: 3600,
 	}
 }
@@ -85,9 +83,8 @@ func startAgentOpt(t *testing.T, r *stub.Relay, opt func(*agentcore.Options)) (s
 			return
 		}
 		audit, _ := agentcore.NewAudit(filepath.Join(config.Home(), "agent-audit.log"))
-		pol, _ := policy.New(policy.ModeAuto, io.Discard, nil)
 		ao := agentcore.Options{
-			Transport: conn, Policy: pol, Caps: testCaps(), Audit: audit,
+			Transport: conn, Caps: testCaps(), Audit: audit,
 			Secret: info.Session.HMACSecret(), TTL: time.Hour, Idle: time.Hour, HeartbeatInterval: time.Hour,
 		}
 		if opt != nil {
@@ -244,9 +241,8 @@ func TestConnectRetriesPairNotFound(t *testing.T) {
 			return
 		}
 		audit, _ := agentcore.NewAudit(filepath.Join(config.Home(), "agent-audit.log"))
-		pol, _ := policy.New(policy.ModeAuto, io.Discard, nil)
 		a, err := agentcore.New(agentcore.Options{
-			Transport: conn, Policy: pol, Caps: testCaps(), Audit: audit,
+			Transport: conn, Caps: testCaps(), Audit: audit,
 			Secret: info.Session.HMACSecret(), TTL: time.Hour, Idle: time.Hour, HeartbeatInterval: time.Hour,
 		})
 		if err != nil {

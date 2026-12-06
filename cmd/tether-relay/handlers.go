@@ -47,6 +47,7 @@ func (r *relay) onHello(c *conn, f wire.Frame) {
 		sid:    newSID(), // v2: sid exists from hello on; the Noise prologue binds it
 		ttlSec: ttlSec,
 		exp:    now.Add(pairTTL),
+		long:   f.Long, // requirement 4.2: the agent asks for a renewable lease
 	}
 	r.pairs[f.PairHash] = slot
 	c.state = statePending
@@ -152,6 +153,13 @@ func (r *relay) onPair(c *conn, f wire.Frame) {
 	sid := slot.sid // v2: sid was generated at hello; both Noise prologues bind it
 	tkAgent, tkClient := newTicket(), newTicket()
 	ttl := time.Duration(slot.ttlSec) * time.Second
+	exp := now.Add(ttl + r.cfg.sessionGrace)
+	if slot.long {
+		// Long session: exp is a lease renewed by activity, not the fixed
+		// ttl+grace deadline (requirement 4.2). Short-lived sessions keep
+		// exp = now + ttl + grace byte for byte.
+		exp = now.Add(r.cfg.leaseSec)
+	}
 	s := &session{
 		sid:          sid,
 		agent:        agent,
@@ -159,8 +167,9 @@ func (r *relay) onPair(c *conn, f wire.Frame) {
 		tkAgentHash:  ticketHash(tkAgent),
 		tkClientHash: ticketHash(tkClient),
 		created:      now,
-		exp:          now.Add(ttl + r.cfg.sessionGrace),
+		exp:          exp,
 		outbox:       make(map[string][]outboxItem),
+		long:         slot.long,
 	}
 	s.refreshState()
 	r.sessions[sid] = s
@@ -184,10 +193,16 @@ func (r *relay) onPair(c *conn, f wire.Frame) {
 
 	// v2 (§4.5): only the client's paired carries pek = the stashed Noise
 	// msg1 (empty if hs{seq:1} raced the match; onHS then forwards it live).
-	_ = agent.send(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkAgent, Role: "agent", ExpireAt: s.exp.Unix()})
-	_ = c.sendLocked(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: hsMsg1, Role: "client", ExpireAt: s.exp.Unix()})
+	// Long is echoed to both ends so they know which mode actually took
+	// effect (requirement 4.1); false is omitted by the encoder.
+	_ = agent.send(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkAgent, Role: "agent", Long: s.long, ExpireAt: s.exp.Unix()})
+	_ = c.sendLocked(wire.Frame{T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: hsMsg1, Role: "client", Long: s.long, ExpireAt: s.exp.Unix()})
 	c.wmu.Unlock()
-	r.log(map[string]any{"route": "pair", "conn": c.id, "sid": sid, "action": "match", "result": "ok"})
+	fields := map[string]any{"route": "pair", "conn": c.id, "sid": sid, "action": "match", "result": "ok"}
+	if s.long {
+		fields["long"] = true
+	}
+	r.log(fields)
 }
 
 // onResume rebinds a connection with a one-time ticket: verify the hash,
@@ -197,7 +212,11 @@ func (r *relay) onResume(c *conn, f wire.Frame) {
 	now := r.now()
 	r.mu.Lock()
 	s, ok := r.sessions[f.Sid]
-	if !ok || !now.Before(s.exp) {
+	// A long session is not rejected on its lease deadline: the record is
+	// reclaimed only after both roles stayed detached past detachedGrace,
+	// and a resume is exactly the activity that renews it (requirement 4.2).
+	// Short-lived sessions keep the fixed-exp rejection unchanged.
+	if !ok || (!s.long && !now.Before(s.exp)) {
 		r.mu.Unlock()
 		r.sendErr(c, wire.CodeSessionNotFound, "no such session")
 		return
@@ -221,24 +240,33 @@ func (r *relay) onResume(c *conn, f wire.Frame) {
 		s.tkClientHash = ticketHash(newTk)
 	}
 	old := s.connFor(role)
-	s.setConn(role, c)
+	s.setConn(role, c, now) // clears this role's detach clock
+	r.renewLocked(s, now)   // long sessions: resume is activity
 	c.state = stateAuthed
 	c.sid = s.sid
 	c.role = role
 	c.authExp = s.exp
+	exp := s.exp
+	long := s.long
 	drained := s.drainOutbox(role)
 	r.mu.Unlock()
 
 	if old != nil && old != c && !old.dead {
 		old.close(websocket.StatusNormalClosure, "connection rebound")
 	}
-	_ = c.send(wire.Frame{T: wire.TypeResumed, Sid: s.sid, Ticket: newTk, Role: role, ExpireAt: s.exp.Unix()})
+	// Long is echoed so both ends know the mode that actually took effect
+	// (requirement 4.1); false is omitted by the encoder.
+	_ = c.send(wire.Frame{T: wire.TypeResumed, Sid: s.sid, Ticket: newTk, Role: role, Long: long, ExpireAt: exp.Unix()})
 	for _, fr := range drained {
 		if err := c.send(fr); err != nil {
 			break
 		}
 	}
-	r.log(map[string]any{"route": "resume", "conn": c.id, "sid": s.sid, "role": role, "action": "rebind", "result": "ok", "redelivered": len(drained)})
+	fields := map[string]any{"route": "resume", "conn": c.id, "sid": s.sid, "role": role, "action": "rebind", "result": "ok", "redelivered": len(drained)}
+	if long {
+		fields["long"] = true
+	}
+	r.log(fields)
 }
 
 // onData forwards a ciphertext chunk to the peer verbatim; if the peer is
@@ -256,6 +284,7 @@ func (r *relay) onData(c *conn, f wire.Frame) {
 		r.sendErr(c, wire.CodeSessionNotFound, "no such session")
 		return
 	}
+	r.renewLocked(s, r.now()) // data is activity: renew a long session's lease
 	peerRole := "agent"
 	if c.role == "agent" {
 		peerRole = "client"
@@ -294,8 +323,14 @@ func (r *relay) onData(c *conn, f wire.Frame) {
 	}
 }
 
-// onPing answers pong without touching any state table.
+// onPing answers pong and renews a long session's lease (a ping is activity,
+// requirement 4.2); short-lived sessions touch no state table.
 func (r *relay) onPing(c *conn) {
+	r.mu.Lock()
+	if s := r.sessions[c.sid]; s != nil {
+		r.renewLocked(s, r.now())
+	}
+	r.mu.Unlock()
 	_ = c.send(wire.Frame{T: wire.TypePong, Sid: c.sid})
 	if r.verbose {
 		r.log(map[string]any{"route": "ping", "conn": c.id, "sid": c.sid, "action": "pong", "result": "ok"})

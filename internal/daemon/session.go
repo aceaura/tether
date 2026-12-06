@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
+	"github.com/aceaura/tether/internal/inputspec"
 	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/resultblock"
 	"github.com/aceaura/tether/internal/thumb"
 	"github.com/aceaura/tether/internal/transport"
 	"github.com/aceaura/tether/internal/transport/wss"
@@ -29,19 +32,24 @@ type ConnectOptions struct {
 	Name  string      // desired local alias; "" derives from remote hostname
 	Relay string      // relay URL or tether1 token; "" uses configured default
 	WSS   wss.Options // transport tunables (tests inject short backoff)
-	Audit *Audit      // controller-side audit sink; nil disables logging
+	// Audit is the daemon-level sink (config.ClientAuditPath()). It is only
+	// used as a fallback when the session's own audit file cannot be opened;
+	// session events normally go to <home>/client-audit-<sid8>.log
+	// (multi-session-desktop requirement 5.1).
+	Audit *Audit
 }
 
 // Session is one paired remote held by the daemon: it owns the transport,
 // session keys, nonce counters, cached capabilities and heartbeat, and
 // serializes commands through a per-session FIFO queue (requirement 11A.1).
 type Session struct {
-	tr     transport.Transport
-	sid    string
-	secret string
-	name   string
-	queue  *Queue
-	audit  *Audit
+	tr       transport.Transport
+	sid      string
+	secret   string
+	name     string
+	queue    *Queue
+	audit    *Audit
+	ownAudit bool // true when audit was opened by this session and must be closed with it
 
 	recvCtx    context.Context
 	recvCancel context.CancelFunc
@@ -56,12 +64,29 @@ type Session struct {
 	lastHB        time.Time
 	uptimeS       int64
 	ttlLeftS      int64
+	long          bool // relay echo first, then agent-reported mode (requirement 3.9)
 	closed        bool
 	closeWhy      string
-	hold          *Hold // exclusive harness lock (design §9.7); guarded by mu
+	invalid       bool   // relay record gone: re-pair required (requirement 5.3)
+	invalidReason string // wire err code that made the session invalid
+	hold          *Hold  // exclusive harness lock (design §9.7); guarded by mu
 	waiters       map[string]chan proto.Result
 	waitersInput  map[string]chan proto.InputResult
 	waitersScreen map[string]chan proto.ScreenResult
+}
+
+// sessionAudit opens the per-session audit file derived from the sid
+// (multi-session-desktop requirement 5.1). When it cannot be opened the
+// session degrades to the daemon-level sink (nil = no controller log) and
+// keeps running (design: 审计文件不可用 → 该会话日志降级).
+func sessionAudit(sid string, fallback *Audit) (*Audit, bool) {
+	path := SessionAuditPath(sid)
+	a, err := NewAudit(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tether-control-daemon: session audit unavailable (%s): %v\n", path, err)
+		return fallback, false
+	}
+	return a, true
 }
 
 // Connect pairs with the agent over the relay, fetches the capabilities
@@ -83,14 +108,17 @@ func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	audit, ownAudit := sessionAudit(info.Sid, opt.Audit)
 	rctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		tr:            conn,
 		sid:           info.Sid,
+		long:          info.Long, // relay echo; caps (agent-reported) overrides it below
 		secret:        info.Session.HMACSecret(),
 		name:          opt.Name,
 		queue:         NewQueue(MaxQueueDepth),
-		audit:         opt.Audit,
+		audit:         audit,
+		ownAudit:      ownAudit,
 		recvCtx:       rctx,
 		recvCancel:    cancel,
 		done:          make(chan struct{}),
@@ -110,8 +138,8 @@ func Connect(ctx context.Context, opt ConnectOptions) (*Session, error) {
 		s.name = DeriveName(s.Caps().Hostname)
 	}
 	c := s.Caps()
-	s.audit.Logf("START sid=%s name=%s host=%s policy=%s mode=%s os=%s arch=%s shell=%s",
-		s.sid, s.name, c.Hostname, c.Policy, c.Mode, c.OS, c.Arch, c.ShellRecommended)
+	s.audit.Logf("START sid=%s name=%s host=%s mode=%s os=%s arch=%s shell=%s long=%v",
+		s.sid, s.name, c.Hostname, c.Mode, c.OS, c.Arch, c.ShellRecommended, c.Long)
 	return s, nil
 }
 
@@ -219,8 +247,9 @@ func (s *Session) Exec(ctx context.Context, c proto.Command, noWait bool) (proto
 		if res.Rejected != "" {
 			s.audit.Logf("REJECTED id=%s reason=%q", res.ID, res.Rejected)
 		} else {
-			s.audit.Logf("RECV res id=%s exit=%d dur=%dms truncated=%v timed_out=%v",
-				res.ID, res.ExitCode, res.DurationMs, res.Truncated, res.TimedOut)
+			s.audit.Logf("RECV res id=%s exit=%d dur=%dms truncated=%v timed_out=%v\n%s%s",
+				res.ID, res.ExitCode, res.DurationMs, res.Truncated, res.TimedOut,
+				resultblock.Sections(res.Stdout, res.Stderr), resultblock.Terminator)
 		}
 		return res, nil
 	case <-s.done:
@@ -276,8 +305,8 @@ func (s *Session) Input(ctx context.Context, c proto.Input) (proto.InputResult, 
 		if res.Rejected != "" {
 			s.audit.Logf("REJECTED id=%s reason=%q", res.ID, res.Rejected)
 		} else {
-			s.audit.Logf("EXEC input id=%s injected=%d dur=%dms purpose=%q",
-				res.ID, res.Injected, res.DurationMs, purpose)
+			s.audit.Logf("EXEC input id=%s injected=%d dur=%dms purpose=%q\n  %s",
+				res.ID, res.Injected, res.DurationMs, purpose, inputspec.AuditSummary(c.Events))
 		}
 		return res, nil
 	case <-s.done:
@@ -376,7 +405,11 @@ func (s *Session) recvLoop() {
 	for {
 		e, err := s.tr.Recv(s.recvCtx)
 		if err != nil {
-			s.markClosed("transport closed")
+			if reason := invalidReasonFor(err); reason != "" {
+				s.markInvalidated(reason)
+			} else {
+				s.markClosed("transport closed")
+			}
 			return
 		}
 		switch e.Kind {
@@ -444,6 +477,11 @@ func (s *Session) recvLoop() {
 					s.mu.Lock()
 					s.caps = c
 					s.ttlLeftS = c.TTLLeftS
+					// The agent is authoritative for the session mode
+					// (requirement 3.9): a long-lived agent paired through a
+					// controller that asked for a short session is displayed
+					// as long, and vice versa.
+					s.long = c.Long
 					s.mu.Unlock()
 					s.capsOnce.Do(func() { close(s.capsReady) })
 				}
@@ -469,8 +507,55 @@ func (s *Session) markClosed(reason string) {
 	}
 }
 
+// permanentRejectionCodes are the relay err codes that mean the relay no
+// longer holds a record for this session: resume can never succeed, so the
+// session is unusable until it is re-paired. The transport surfaces them as a
+// terminal transport.ErrClosed wrapping the wire code (internal/transport/wss
+// conn.go doResume / readLoop), which is the only channel available to the
+// daemon — wss does not expose the paired/resumed echo.
+var permanentRejectionCodes = []string{wire.CodeSessionNotFound, wire.CodeBadTicket}
+
+// invalidReasonFor classifies a terminal transport error. It returns the wire
+// err code when the relay permanently rejected the session (multi-session-
+// desktop requirement 5.3), or "" for every other close reason (peer bye,
+// client close, decrypt failure, transient auth window).
+func invalidReasonFor(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	for _, code := range permanentRejectionCodes {
+		if strings.Contains(msg, code) {
+			return code
+		}
+	}
+	return ""
+}
+
+// markInvalidated closes the session but keeps it in the pool, flagged with
+// the relay reason. A session whose relay record expired must never disappear
+// silently: the operator has to see why and decide between re-pairing and
+// removing it (multi-session-desktop requirement 5.3).
+func (s *Session) markInvalidated(reason string) {
+	s.mu.Lock()
+	first := !s.closed
+	if first {
+		s.closed = true
+		s.closeWhy = "relay rejected resume: " + reason
+		s.invalid = true
+		s.invalidReason = reason
+	}
+	s.hold = nil
+	s.mu.Unlock()
+	if first {
+		s.audit.Logf("INVALID reason=%q relay record gone; re-pair required", reason)
+	}
+}
+
 // Status returns the session summary with ONLINE/STALE/OFFLINE judged against
-// StaleAfter (ported from qcs-bridge, design §9.5).
+// StaleAfter (ported from qcs-bridge, design §9.5). A long-lived session
+// reports TTLLeftS = -1: it has no expiry (multi-session-desktop
+// requirement 5.2).
 func (s *Session) Status() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -485,6 +570,9 @@ func (s *Session) Status() SessionInfo {
 	if ttl == 0 {
 		ttl = s.caps.TTLLeftS
 	}
+	if s.long {
+		ttl = -1 // long-lived: no expiry
+	}
 	var heldBy, holdExpires string
 	if h := s.holdLocked(); h != nil {
 		heldBy = h.Client
@@ -495,9 +583,11 @@ func (s *Session) Status() SessionInfo {
 		SID:              s.sid,
 		OS:               s.caps.OS,
 		Arch:             s.caps.Arch,
-		Policy:           s.caps.Policy,
 		Mode:             s.caps.Mode,
+		Long:             s.long,
 		State:            state,
+		Invalid:          s.invalid,
+		InvalidReason:    s.invalidReason,
 		ShellDefault:     s.caps.ShellDefault,
 		ShellRecommended: s.caps.ShellRecommended,
 		TTLLeftS:         ttl,
@@ -515,10 +605,16 @@ func (s *Session) statusReport() map[string]any {
 	if !s.lastHB.IsZero() {
 		ageMS = time.Since(s.lastHB).Milliseconds()
 	}
-	up, ttl := s.uptimeS, s.ttlLeftS
+	up, ttl, long, invalid, invalidReason := s.uptimeS, s.ttlLeftS, s.long, s.invalid, s.invalidReason
 	s.mu.Unlock()
+	if long {
+		ttl = -1
+	}
 	return map[string]any{
 		"state":          s.Status().State,
+		"long":           long,
+		"invalid":        invalid,
+		"invalid_reason": invalidReason,
 		"last_hb_age_ms": ageMS,
 		"uptime_sec":     up,
 		"ttl_left_sec":   ttl,
@@ -532,7 +628,27 @@ func (s *Session) Caps() caps.Capabilities {
 	return s.caps
 }
 
-// Close sends bye, closes the transport and destroys the session keys.
+// InfoResult is the info RPC result: the agent capabilities manifest with the
+// controller-side session fields flattened on top, so `info --json` stays a
+// superset of the manifest while exposing the session mode (requirement 3.7).
+type InfoResult struct {
+	caps.Capabilities
+	Long          bool   `json:"long"`
+	Invalid       bool   `json:"invalid"`
+	InvalidReason string `json:"invalid_reason,omitempty"`
+}
+
+// info returns the manifest plus the session mode / validity flags. The
+// outer Long field wins over Capabilities.Long at JSON depth 0, so the value
+// the controller displays is always the agent-reported one (requirement 3.9).
+func (s *Session) info() InfoResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return InfoResult{Capabilities: s.caps, Long: s.long, Invalid: s.invalid, InvalidReason: s.invalidReason}
+}
+
+// Close sends bye, closes the transport, destroys the session keys and closes
+// the session's own audit file (multi-session-desktop requirement 5.1).
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		ctrl := proto.Ctrl{ID: proto.NewID(), TS: time.Now().Unix(), Type: "bye"}
@@ -545,6 +661,9 @@ func (s *Session) Close() error {
 		_ = s.tr.Close()
 		s.markClosed("closed by client")
 		s.recvCancel()
+		if s.ownAudit {
+			_ = s.audit.Close()
+		}
 	})
 	return nil
 }

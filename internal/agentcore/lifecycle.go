@@ -12,8 +12,14 @@ import (
 )
 
 // lifecycleLoop watches TTL, idle timeout and cancellation; it returns the
-// exit reason string.
+// exit reason string. A long-lived session (Options.Long) has neither a TTL
+// nor an idle deadline: it only ends on cancellation, so the loop never
+// reports ttl_expired / idle_timeout (multi-session-desktop requirement 3.4).
 func (a *Agent) lifecycleLoop(ctx context.Context) string {
+	if a.long {
+		<-ctx.Done()
+		return "interrupted"
+	}
 	ttlDeadline := a.started.Add(a.ttl)
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()

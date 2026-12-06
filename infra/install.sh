@@ -136,7 +136,7 @@ case "$COMPONENT" in
   agent|all) echo "Remote host: tether-agent${RELAY:+ -relay '$RELAY'}   (prints a pair code)" ;;
 esac
 case "$COMPONENT" in
-  agent|all) echo "  advanced: -mode auto|gui|shell -policy readonly|confirm|auto -ttl 2h -idle 15m -pair-ttl 5m -name <label>   (full list: tether-agent -h)" ;;
+  agent|all) echo "  advanced: -mode auto|gui|shell -ttl 2h -idle 15m -pair-ttl 5m -name <label>   (full list: tether-agent -h)" ;;
 esac
 case "$COMPONENT" in
   client|all) echo "Local machine: tether-control connect <pair-code>" ;;

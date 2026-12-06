@@ -128,7 +128,7 @@ func (d *Daemon) dispatch(ctx context.Context, r Request) Response {
 		if err != nil {
 			return errResponse(r.ID, err)
 		}
-		return okResponse(r.ID, s.Caps())
+		return okResponse(r.ID, s.info())
 
 	case "status":
 		var p struct {

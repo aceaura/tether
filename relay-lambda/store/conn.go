@@ -104,6 +104,40 @@ func (s *Store) PendingConn(ctx context.Context, connID, pairHash string, exp in
 	return nil
 }
 
+// RenewConn extends a long-lived session's connection record to exp under
+// the same natural throttle as RenewSession: the write only lands when the
+// stored exp has dropped below exp-LeaseSec/2. Without it a long session
+// that stays on ONE WebSocket would lose its CONN# record after LeaseSec and
+// every later frame would be rejected as unauthenticated. Best effort: a
+// failed condition (fresh record, or already gone) is not an error.
+func (s *Store) RenewConn(ctx context.Context, connID string, exp int64) error {
+	threshold := exp - s.leaseSec()/2
+	_, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: ConnPK(connID)},
+			"sk": &types.AttributeValueMemberS{Value: skMeta},
+		},
+		UpdateExpression:    aws.String("SET #exp = :exp"),
+		ConditionExpression: aws.String("attribute_exists(pk) AND #exp < :threshold"),
+		ExpressionAttributeNames: map[string]string{
+			"#exp": "exp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":exp":       &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", exp)},
+			":threshold": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", threshold)},
+		},
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: renew conn: %w", err)
+	}
+	return nil
+}
+
 // AuthConn marks the connection authed, binds sid/role and extends exp to
 // the session expiry.
 func (s *Store) AuthConn(ctx context.Context, connID, sid, role string, exp int64) error {

@@ -6,7 +6,19 @@ Parameters:
   SessionTTLSec:
     Type: Number
     Default: 7200
-    Description: Agent TTL mirrored into session record expiry (seconds)
+    Description: Agent TTL mirrored into session record expiry (seconds); short-lived sessions only
+  LeaseSec:
+    Type: Number
+    Default: 7200
+    Description: Lease length of a long-lived session (hello.long); renewed on activity, seconds
+  DetachedGraceSec:
+    Type: Number
+    Default: 1800
+    Description: Retention of a long-lived session record once BOTH ends are detached, seconds
+  ConnectMaxPerIP:
+    Type: Number
+    Default: 60
+    Description: $connect dial budget per source IP per 10-minute window (separate from the hello budget)
   LogLevel:
     Type: String
     Default: info
@@ -41,6 +53,9 @@ Resources:
         Variables:
           TABLE_NAME: !Ref RelayTable
           SESSION_TTL_SEC: !Ref SessionTTLSec
+          LEASE_SEC: !Ref LeaseSec
+          DETACHED_GRACE_SEC: !Ref DetachedGraceSec
+          CONNECT_MAX_PER_IP: !Ref ConnectMaxPerIP
           LOG_LEVEL: !Ref LogLevel
       Policies:
         - Statement:

@@ -82,7 +82,7 @@ func TestInputJSONSchema(t *testing.T) {
 
 func TestInputRejectedExit7(t *testing.T) {
 	swapInputSeams(t, supportedInputCaps(), func(_ map[string]any, out *proto.InputResult) error {
-		*out = proto.InputResult{Rejected: "policy_readonly", ExitCode: -1}
+		*out = proto.InputResult{Rejected: "input_blocked", ExitCode: -1}
 		return nil
 	})
 	if code := runInput(context.Background(), []string{"--", "key:a"}); code != ExitRejected {

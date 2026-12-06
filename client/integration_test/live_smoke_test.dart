@@ -162,7 +162,6 @@ void main() {
       },
     );
     c.state.relay = relayToken;
-    c.state.policy = 'confirm';
     c.state.mode = 'shell';
   });
 
@@ -176,48 +175,31 @@ void main() {
     }
   });
 
-  testWidgets('live AWS relay smoke: confirm, gui screen/input, shell reject', (tester) async {
+  testWidgets('live AWS relay smoke: shell exec, gui screen/input, shell reject', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 800));
     await tester.pumpWidget(TetherApp(controller: c));
     await tester.pump();
     expect(find.byKey(const Key('start-button')), findsOneWidget);
 
-    // ---- phase 1: policy=confirm, exec needs an in-window confirmation ----
+    // ---- phase 1: shell exec runs without any in-window confirmation ----
     await tester.tap(find.byKey(const Key('start-button')));
     await tester.pump();
     final cliHome1 = '${root.path}/cli1';
     await connectSession(tester, cli: cli, agentHome: agentHome, cliHome: cliHome1);
     await waitStatus(tester, agentHome, 'paired');
 
-    final execF = cliRun(cli, ['exec', '--', 'echo ui-smoke-ok'], cliHome1);
-    await pumpUntil(tester, () => find.byKey(const Key('confirm-bar')).evaluate().isNotEmpty,
-        what: 'confirm bar', agentHome: agentHome);
-    await tester.tap(find.byKey(const Key('allow-button')));
-    await tester.pump();
-    final exec = await execF.timeout(const Duration(seconds: 90));
+    final exec = await cliRun(cli, ['exec', '--', 'echo ui-smoke-ok'], cliHome1)
+        .timeout(const Duration(seconds: 90));
     expect(exec.exitCode, 0, reason: 'exec failed: ${exec.stdout}${exec.stderr}');
     expect(exec.stdout, contains('ui-smoke-ok'));
     await waitLog(tester, agentHome, ['result id=', 'exit=0']);
-
-    // deny path: the agent rejects the command and audits REJECTED
-    final denyF = cliRun(cli, ['exec', '--', 'echo ui-smoke-deny'], cliHome1);
-    await pumpUntil(tester, () => find.byKey(const Key('confirm-bar')).evaluate().isNotEmpty,
-        what: 'confirm bar for deny', agentHome: agentHome);
-    await tester.tap(find.byKey(const Key('deny-button')));
-    await tester.pump();
-    final deniedExec = await denyF.timeout(const Duration(seconds: 90));
-    expect(deniedExec.exitCode, isNot(0),
-        reason: 'denied exec must fail: ${deniedExec.stdout}${deniedExec.stderr}');
-    await waitLog(tester, agentHome, ['rejected']);
 
     await stopSession(tester, agentHome);
     await cliRun(cli, ['daemon-stop'], cliHome1);
     await settle();
 
-    // ---- phase 2: mode=gui, policy=auto, screen + input ----
+    // ---- phase 2: mode=gui, screen + input ----
     await tester.tap(find.byKey(const Key('config-button')));
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('policy-auto')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('mode-gui')));
     await tester.pump();

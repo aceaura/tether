@@ -24,10 +24,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "== build release exe (preset relay + policy=auto) =="
+echo "== build release exe (preset relay) =="
 flutter build windows --release \
   --dart-define=TETHER_RELAY="$RELAY" \
-  --dart-define=TETHER_POLICY=auto \
   --dart-define=TETHER_AUTOSTART=true \
   --dart-define=TETHER_HOME="$SMOKE_HOME_WIN" >/dev/null
 
@@ -89,7 +88,7 @@ if [ -z "$connected" ]; then
   exit 1
 fi
 
-echo "== exec (auto policy) =="
+echo "== exec =="
 "$CLI" exec -- echo l2-ok | grep -q "l2-ok" || { echo "L2-FAIL: exec output missing"; exit 1; }
 
 echo "== screen in shell mode must be rejected =="

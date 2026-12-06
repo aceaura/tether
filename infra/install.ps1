@@ -100,7 +100,7 @@ Write-Host 'Install complete. Open a new terminal if the commands are not found.
 if ($bins -contains 'tether-agent') {
   $r = if ($relay) { " -relay '$relay'" } else { '' }
   Write-Host "Remote host: tether-agent$r   (prints a pair code)"
-  Write-Host '  advanced: -mode auto|gui|shell -policy readonly|confirm|auto -ttl 2h -idle 15m -pair-ttl 5m -name <label>   (full list: tether-agent -h)'
+  Write-Host '  advanced: -mode auto|gui|shell -ttl 2h -idle 15m -pair-ttl 5m -name <label>   (full list: tether-agent -h)'
 }
 if ($bins -contains 'tether-control') { Write-Host 'Local machine: tether-control connect <pair-code>' }
 if (-not $relay) { Write-Host "Note: no relay URL saved; set TETHER_RELAY_URL or write it into $configPath." }

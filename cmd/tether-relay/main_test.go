@@ -95,6 +95,17 @@ func recv(t *testing.T, ctx context.Context, c *websocket.Conn) wire.Frame {
 	return f
 }
 
+// recvRaw reads one message without decoding it, so tests can assert on the
+// exact bytes on the wire.
+func recvRaw(t *testing.T, ctx context.Context, c *websocket.Conn) []byte {
+	t.Helper()
+	_, b, err := c.Read(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return b
+}
+
 func recvType(t *testing.T, ctx context.Context, c *websocket.Conn, want wire.Type) wire.Frame {
 	t.Helper()
 	f := recv(t, ctx, c)
@@ -152,9 +163,11 @@ func dataFrame(sid, mid string, seq int, last bool, payload []byte) wire.Frame {
 }
 
 type pairedSession struct {
-	agent, client     *websocket.Conn
-	sid               string
-	tkAgent, tkClient string
+	agent, client       *websocket.Conn
+	sid                 string
+	tkAgent, tkClient   string
+	fa, fc              wire.Frame // the paired frames each side received
+	rawAgent, rawClient []byte     // their exact wire bytes
 }
 
 // pairSession runs the full v2 hello/hs/pair handshake (design.md §4.5) and
@@ -162,11 +175,19 @@ type pairedSession struct {
 // relay never parses it, only stashes and forwards it.
 func pairSession(t *testing.T, ctx context.Context, url, code string) pairedSession {
 	t.Helper()
+	return pairSessionMode(t, ctx, url, code, false, 3600)
+}
+
+// pairSessionMode is pairSession with an explicit hello.long request and an
+// explicit hello.ttl (requirement 4.2). long=false must stay byte-identical
+// to the short-lived path.
+func pairSessionMode(t *testing.T, ctx context.Context, url, code string, long bool, ttlSec int64) pairedSession {
+	t.Helper()
 	ph := pairHash(code)
 	msg1 := randPub()
 
 	agent := dial(t, ctx, url)
-	send(t, ctx, agent, wire.Frame{T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: ph, TTLSec: 3600})
+	send(t, ctx, agent, wire.Frame{T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: ph, TTLSec: ttlSec, Long: long})
 	hok := recvType(t, ctx, agent, wire.TypeHelloOK)
 	if hok.Sid == "" {
 		t.Fatal("hello_ok must carry the sid since v2")
@@ -176,8 +197,19 @@ func pairSession(t *testing.T, ctx context.Context, url, code string) pairedSess
 	client := dial(t, ctx, url)
 	send(t, ctx, client, wire.Frame{T: wire.TypePair, V: wire.ProtocolVersion, PairHash: ph})
 
-	fa := recvType(t, ctx, agent, wire.TypePaired)
-	fc := recvType(t, ctx, client, wire.TypePaired)
+	rawA := recvRaw(t, ctx, agent)
+	rawC := recvRaw(t, ctx, client)
+	fa, err := wire.Decode(rawA)
+	if err != nil {
+		t.Fatalf("decode agent paired: %v", err)
+	}
+	fc, err := wire.Decode(rawC)
+	if err != nil {
+		t.Fatalf("decode client paired: %v", err)
+	}
+	if fa.T != wire.TypePaired || fc.T != wire.TypePaired {
+		t.Fatalf("got frames %s / %s, want paired", fa.T, fc.T)
+	}
 	if fa.Sid != fc.Sid || fa.Sid == "" || fa.Sid != hok.Sid {
 		t.Fatalf("sid mismatch: hello_ok=%q agent=%q client=%q", hok.Sid, fa.Sid, fc.Sid)
 	}
@@ -200,13 +232,42 @@ func pairSession(t *testing.T, ctx context.Context, url, code string) pairedSess
 	if fa.Ticket == "" || fc.Ticket == "" || fa.Ticket == fc.Ticket {
 		t.Fatalf("tickets must be distinct and non-empty")
 	}
-	return pairedSession{agent: agent, client: client, sid: fa.Sid, tkAgent: fa.Ticket, tkClient: fc.Ticket}
+	return pairedSession{
+		agent: agent, client: client, sid: fa.Sid,
+		tkAgent: fa.Ticket, tkClient: fc.Ticket,
+		fa: fa, fc: fc, rawAgent: rawA, rawClient: rawC,
+	}
 }
 
 func (r *relay) getSession(sid string) *session {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.sessions[sid]
+}
+
+// sessionExp reads a session's current expiry under the relay lock.
+func (r *relay) sessionExp(sid string) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.sessions[sid]
+	if s == nil {
+		return time.Time{}, false
+	}
+	return s.exp, true
+}
+
+// sessionDetached reads one role's detach clock under the relay lock.
+func (r *relay) sessionDetached(sid, role string) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.sessions[sid]
+	if s == nil {
+		return time.Time{}, false
+	}
+	if role == "agent" {
+		return s.agentDetachedSince, true
+	}
+	return s.clientDetachedSince, true
 }
 
 // --- tests -----------------------------------------------------------------
@@ -617,4 +678,278 @@ func TestTLSRelayEquivalent(t *testing.T) {
 	if !bytes.Equal(raw, payload) {
 		t.Fatalf("tls data mismatch")
 	}
+}
+
+// --- long sessions (requirements 4.2 / 4.3 / 4.4 / 4.5) --------------------
+
+// A hello carrying long=true yields a lease (exp = now+leaseSec) instead of
+// the fixed ttl+grace deadline, and both paired frames echo long.
+func TestLongSessionPairedEchoesLong(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.leaseSec = 30 * time.Minute
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSessionMode(t, ctx, url, "LONGECHO", true, 3600)
+
+	if !ps.fa.Long || !ps.fc.Long {
+		t.Fatalf("paired must echo long to both ends: agent=%v client=%v", ps.fa.Long, ps.fc.Long)
+	}
+	s := r.getSession(ps.sid)
+	if s == nil || !s.long {
+		t.Fatal("session was not marked long")
+	}
+	if want := s.created.Add(cfg.leaseSec); !s.exp.Equal(want) {
+		t.Fatalf("long exp = %v, want created+lease %v", s.exp, want)
+	}
+}
+
+// Requirement 4.2: a long session renews its lease on activity (data / ping)
+// whenever less than half of it is left, and never expires on a deadline.
+func TestLongSessionRenewsOnActivity(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.leaseSec = 400 * time.Millisecond
+	cfg.sweepInterval = 10 * time.Millisecond
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSessionMode(t, ctx, url, "LONGRENW", true, 3600)
+
+	exp0, ok := r.sessionExp(ps.sid)
+	if !ok {
+		t.Fatal("no session")
+	}
+	// More than half the lease left: no renewal (throttled, like the
+	// conditional UpdateItem on relay-lambda).
+	send(t, ctx, ps.client, wire.Frame{T: wire.TypePing, Sid: ps.sid})
+	recvType(t, ctx, ps.client, wire.TypePong)
+	if got, _ := r.sessionExp(ps.sid); !got.Equal(exp0) {
+		t.Fatalf("lease renewed too early: %v -> %v", exp0, got)
+	}
+
+	// Below half the lease: a ping renews it back to now+lease.
+	waitFor(t, "lease below half", func() bool {
+		exp, ok := r.sessionExp(ps.sid)
+		return ok && time.Until(exp) < cfg.leaseSec/2
+	})
+	before, _ := r.sessionExp(ps.sid)
+	send(t, ctx, ps.client, wire.Frame{T: wire.TypePing, Sid: ps.sid})
+	recvType(t, ctx, ps.client, wire.TypePong)
+	after, _ := r.sessionExp(ps.sid)
+	if !after.After(before) {
+		t.Fatalf("ping did not renew the lease: %v -> %v", before, after)
+	}
+	if left := time.Until(after); left > cfg.leaseSec || left < cfg.leaseSec/2 {
+		t.Fatalf("renewed lease left = %v, want ~%v", left, cfg.leaseSec)
+	}
+
+	// Data renews too.
+	waitFor(t, "lease below half again", func() bool {
+		exp, ok := r.sessionExp(ps.sid)
+		return ok && time.Until(exp) < cfg.leaseSec/2
+	})
+	before, _ = r.sessionExp(ps.sid)
+	send(t, ctx, ps.client, dataFrame(ps.sid, "m1", 0, true, []byte("keep-alive payload")))
+	recvType(t, ctx, ps.agent, wire.TypeData)
+	after, _ = r.sessionExp(ps.sid)
+	if !after.After(before) {
+		t.Fatalf("data did not renew the lease: %v -> %v", before, after)
+	}
+
+	// The session is still alive past the original lease deadline: activity
+	// keeps it, no fixed expiry (requirement 4.2).
+	for time.Now().Before(exp0.Add(100 * time.Millisecond)) {
+		send(t, ctx, ps.client, wire.Frame{T: wire.TypePing, Sid: ps.sid})
+		recvType(t, ctx, ps.client, wire.TypePong)
+		time.Sleep(40 * time.Millisecond)
+	}
+	if r.getSession(ps.sid) == nil {
+		t.Fatal("long session expired on a fixed deadline despite activity")
+	}
+}
+
+// Requirement 4.3: only a session whose two roles stayed detached longer
+// than detachedGrace is reclaimed; one detached side is never enough.
+func TestLongSessionReclaimedAfterBothDetached(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.leaseSec = time.Hour // the lease must not be the reason here
+	cfg.detachedGraceSec = 200 * time.Millisecond
+	cfg.sweepInterval = 10 * time.Millisecond
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSessionMode(t, ctx, url, "LONGDET1", true, 3600)
+
+	_ = ps.agent.CloseNow()
+	waitFor(t, "agent detached", func() bool {
+		s := r.getSession(ps.sid)
+		return s != nil && s.agent == nil
+	})
+	time.Sleep(2 * cfg.detachedGraceSec)
+	if r.getSession(ps.sid) == nil {
+		t.Fatal("long session reclaimed while one side was still attached")
+	}
+
+	_ = ps.client.CloseNow()
+	waitFor(t, "long session reclaimed", func() bool { return r.getSession(ps.sid) == nil })
+}
+
+// Requirement 4.3 / 4.2: resume echoes long, clears that role's detach
+// clock and renews the lease.
+func TestLongSessionResumeEchoesLongAndRenews(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.leaseSec = 400 * time.Millisecond
+	cfg.detachedGraceSec = 5 * time.Second
+	cfg.sweepInterval = 10 * time.Millisecond
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSessionMode(t, ctx, url, "LONGRESM", true, 3600)
+
+	_ = ps.agent.CloseNow()
+	waitFor(t, "agent detached", func() bool {
+		s := r.getSession(ps.sid)
+		return s != nil && s.agent == nil
+	})
+	if since, _ := r.sessionDetached(ps.sid, "agent"); since.IsZero() {
+		t.Fatal("detach clock not started for the agent role")
+	}
+	waitFor(t, "lease below half", func() bool {
+		exp, ok := r.sessionExp(ps.sid)
+		return ok && time.Until(exp) < cfg.leaseSec/2
+	})
+	before, _ := r.sessionExp(ps.sid)
+
+	agent2 := dial(t, ctx, url)
+	send(t, ctx, agent2, wire.Frame{T: wire.TypeResume, V: wire.ProtocolVersion, Sid: ps.sid, Ticket: ps.tkAgent})
+	rf := recvType(t, ctx, agent2, wire.TypeResumed)
+	if !rf.Long {
+		t.Fatal("resumed must echo long")
+	}
+	after, ok := r.sessionExp(ps.sid)
+	if !ok || !after.After(before) {
+		t.Fatalf("resume did not renew the lease: %v -> %v", before, after)
+	}
+	if since, _ := r.sessionDetached(ps.sid, "agent"); !since.IsZero() {
+		t.Fatal("resume must clear the detach clock of the resumed role")
+	}
+	if s := r.getSession(ps.sid); s == nil || s.agent == nil {
+		t.Fatal("resumed role not rebound")
+	}
+}
+
+// Requirement 4.3: bye reclaims a long session immediately, regardless of
+// the lease and the detached grace.
+func TestLongSessionByeReclaimsImmediately(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.leaseSec = time.Hour
+	cfg.detachedGraceSec = time.Hour
+	cfg.sweepInterval = time.Hour // the sweep cannot be the reason
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSessionMode(t, ctx, url, "LONGBYE1", true, 3600)
+
+	send(t, ctx, ps.client, wire.Frame{T: wire.TypeBye, Sid: ps.sid, Msg: "user stop"})
+	bye := recvType(t, ctx, ps.agent, wire.TypeBye)
+	if bye.Msg != "user stop" {
+		t.Fatalf("bye msg = %q", bye.Msg)
+	}
+	waitFor(t, "session removed", func() bool { return r.getSession(ps.sid) == nil })
+
+	c := dial(t, ctx, url)
+	send(t, ctx, c, wire.Frame{T: wire.TypeResume, V: wire.ProtocolVersion, Sid: ps.sid, Ticket: ps.tkAgent})
+	expectErrCode(t, ctx, c, wire.CodeSessionNotFound)
+}
+
+// Requirement 4.4: without hello.long nothing changes — no long field on the
+// wire, exp = now + ttl + grace, and the fixed expiry still reclaims the
+// session (resume → session_not_found).
+func TestShortSessionUnaffected(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.sessionGrace = 300 * time.Millisecond
+	cfg.sweepInterval = 10 * time.Millisecond
+	r, url := startRelay(t, cfg, nil)
+	ps := pairSession(t, ctx, url, "SHORT123")
+
+	if ps.fa.Long || ps.fc.Long {
+		t.Fatalf("short-lived paired must not echo long: %+v / %+v", ps.fa, ps.fc)
+	}
+	if bytes.Contains(ps.rawAgent, []byte("long")) || bytes.Contains(ps.rawClient, []byte("long")) {
+		t.Fatalf("short-lived paired bytes changed: %s / %s", ps.rawAgent, ps.rawClient)
+	}
+	s := r.getSession(ps.sid)
+	if s == nil || s.long {
+		t.Fatal("short-lived session must not be marked long")
+	}
+	if want := s.created.Add(time.Second*3600 + cfg.sessionGrace); !s.exp.Equal(want) {
+		t.Fatalf("short-lived exp = %v, want created+ttl+grace %v", s.exp, want)
+	}
+	// No renewal for short-lived sessions: activity never moves exp.
+	send(t, ctx, ps.client, wire.Frame{T: wire.TypePing, Sid: ps.sid})
+	recvType(t, ctx, ps.client, wire.TypePong)
+	if got, _ := r.sessionExp(ps.sid); !got.Equal(s.exp) {
+		t.Fatalf("short-lived lease must not renew: %v -> %v", s.exp, got)
+	}
+	// Resume still rejects on a fixed deadline.
+	shortCfg := defaultConfig()
+	shortCfg.sessionGrace = 200 * time.Millisecond
+	shortCfg.sweepInterval = 10 * time.Millisecond
+	r2, url2 := startRelay(t, shortCfg, nil)
+	ps2 := pairSessionMode(t, ctx, url2, "SHORTEXP", false, 1)
+	_ = ps2.agent.CloseNow()
+	waitFor(t, "short session swept", func() bool { return r2.getSession(ps2.sid) == nil })
+	c := dial(t, ctx, url2)
+	send(t, ctx, c, wire.Frame{T: wire.TypeResume, V: wire.ProtocolVersion, Sid: ps2.sid, Ticket: ps2.tkAgent})
+	expectErrCode(t, ctx, c, wire.CodeSessionNotFound)
+}
+
+// Requirement 4.5: resume frames never consume the per-IP hello budget.
+func TestResumeDoesNotConsumeHelloBudget(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.helloMaxPerIP = 2
+	cfg.connectMaxPerIP = 100
+	_, url := startRelay(t, cfg, nil)
+	ps := pairSession(t, ctx, url, "RSBUDGET") // burns one hello
+
+	// Far more resume dials than the hello budget allows.
+	tk := ps.tkAgent
+	for i := 0; i < 10; i++ {
+		c := dial(t, ctx, url)
+		send(t, ctx, c, wire.Frame{T: wire.TypeResume, V: wire.ProtocolVersion, Sid: ps.sid, Ticket: tk})
+		rf := recvType(t, ctx, c, wire.TypeResumed)
+		tk = rf.Ticket
+		_ = c.CloseNow()
+	}
+
+	// The hello budget still has exactly one slot left.
+	c := dial(t, ctx, url)
+	send(t, ctx, c, wire.Frame{T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: pairHash("budget-2"), TTLSec: 3600})
+	recvType(t, ctx, c, wire.TypeHelloOK)
+	// And it is exhausted on the next hello — resume did not extend it.
+	c2 := dial(t, ctx, url)
+	send(t, ctx, c2, wire.Frame{T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: pairHash("budget-3"), TTLSec: 3600})
+	expectErrCode(t, ctx, c2, wire.CodeRateLimited)
+}
+
+// Requirement 4.5: the dial budget (connectMaxPerIP) is separate from the
+// hello frame budget.
+func TestConnectBudgetSeparateFromHello(t *testing.T) {
+	ctx := testCtx(t)
+	cfg := defaultConfig()
+	cfg.connectMaxPerIP = 3
+	cfg.helloMaxPerIP = 20
+	_, url := startRelay(t, cfg, nil)
+
+	var last *websocket.Conn
+	for i := 0; i < 3; i++ {
+		last = dial(t, ctx, url)
+	}
+	c := dial(t, ctx, url)
+	f := recvType(t, ctx, c, wire.TypeErr)
+	if f.Code != wire.CodeRateLimited {
+		t.Fatalf("dial over budget: code = %q, want %q", f.Code, wire.CodeRateLimited)
+	}
+	expectClosed(t, ctx, c)
+
+	// The hello budget is untouched by the dial budget.
+	send(t, ctx, last, wire.Frame{T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: pairHash("conn-budget"), TTLSec: 3600})
+	recvType(t, ctx, last, wire.TypeHelloOK)
 }

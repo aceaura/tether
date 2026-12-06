@@ -28,6 +28,18 @@ const (
 	SessionGrace      = 10 * time.Minute // session record outlives agent TTL by this
 	HelloMaxPerIP     = 20               // hello/connect budget per IP per IPRateWindow
 
+	// LeaseSec is the lease length of a long-lived session (hello.long).
+	// Its record expires at now+LeaseSec and is renewed on activity, so a
+	// long session never dies on a fixed 2h10m boundary.
+	LeaseSec = 7200
+	// DetachedGrace bounds how long a long-lived session record survives
+	// once BOTH ends are detached; MarkDetached presses exp down to it.
+	DetachedGrace = 30 * time.Minute
+	// ConnectMaxPerIP is the $connect (dial) budget per IP per IPRateWindow.
+	// It is deliberately separate from HelloMaxPerIP: a long session dials
+	// again on every resume, and those dials must not eat the hello budget.
+	ConnectMaxPerIP = 60
+
 	// PairCodeTTL mirrors crypto.PairCodeTTL (5m). The relay cannot import
 	// internal/crypto, so the value is mirrored here as a named constant.
 	PairCodeTTL = 5 * time.Minute
@@ -63,6 +75,10 @@ const (
 const (
 	RLKindPair  = "PAIR"
 	RLKindHello = "HELLO"
+	// RLKindConnect counts $connect dials only. Kept separate from
+	// RLKindHello so a long session's resume dials never consume the hello
+	// budget (requirement 4.5).
+	RLKindConnect = "CONNECT"
 )
 
 // Sentinel errors returned by the store; the handler maps them to err frames.
@@ -84,6 +100,12 @@ type Store struct {
 	// Now is a clock hook (defaults to time.Now); tests use it to make
 	// OUTBOX sort keys deterministic.
 	Now func() time.Time
+
+	// LeaseSec / DetachedGrace override the package defaults above when
+	// non-zero; the handler wires LEASE_SEC / DETACHED_GRACE_SEC from the
+	// environment. Zero keeps the compiled-in defaults.
+	LeaseSec      int64
+	DetachedGrace time.Duration
 
 	// Log is an optional structured-log hook, wired by the handler to its
 	// whitelist-guarded logJSON. The store only ever passes sid / role /
@@ -116,6 +138,22 @@ func (s *Store) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// leaseSec is the effective long-session lease length in seconds.
+func (s *Store) leaseSec() int64 {
+	if s.LeaseSec > 0 {
+		return s.LeaseSec
+	}
+	return int64(LeaseSec)
+}
+
+// detachedGrace is the effective both-ends-detached retention window.
+func (s *Store) detachedGrace() time.Duration {
+	if s.DetachedGrace > 0 {
+		return s.DetachedGrace
+	}
+	return DetachedGrace
 }
 
 func (s *Store) logf(fields map[string]any) {

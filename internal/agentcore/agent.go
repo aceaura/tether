@@ -14,7 +14,6 @@ import (
 	"github.com/aceaura/tether/internal/caps"
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/hid"
-	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/screencap"
 	"github.com/aceaura/tether/internal/transport"
@@ -29,7 +28,6 @@ const (
 
 type Options struct {
 	Transport         transport.Transport
-	Policy            policy.Policy
 	Caps              caps.Capabilities
 	Audit             *Audit
 	Secret            string // HMAC secret derived from the session key
@@ -40,11 +38,16 @@ type Options struct {
 	OnResult          func(proto.Command, proto.Result)
 	HID               hid.Backend       // nil → hid.Default()
 	Cap               screencap.Backend // nil → screencap.Default()
+
+	// Long selects the long-lived session mode (multi-session-desktop
+	// requirement 3.4): TTL and idle timeout never fire, the heartbeat and
+	// the wire keepalive keep running, and the session only ends when the
+	// context is cancelled or one side says bye.
+	Long bool
 }
 
 type Agent struct {
 	tr      transport.Transport
-	pol     policy.Policy
 	caps    caps.Capabilities
 	audit   *Audit
 	dedupe  *wire.Dedupe
@@ -53,6 +56,7 @@ type Agent struct {
 	ttl     time.Duration
 	idle    time.Duration
 	hbEvery time.Duration
+	long    bool
 	busy    atomic.Bool
 	sessDir string
 	hidB    hid.Backend
@@ -64,13 +68,16 @@ type Agent struct {
 	stopReason atomic.Value // string
 	stopOnce   sync.Once
 	cancel     context.CancelFunc
+
+	termMu  sync.Mutex
+	termErr error // transport error that ended the most recent Run
 }
 
 // New assembles dependencies and creates the session directory; it performs
 // no network actions.
 func New(opt Options) (*Agent, error) {
-	if opt.Transport == nil || opt.Policy == nil || opt.Audit == nil {
-		return nil, errors.New("agentcore: transport, policy and audit are required")
+	if opt.Transport == nil || opt.Audit == nil {
+		return nil, errors.New("agentcore: transport and audit are required")
 	}
 	if opt.TTL <= 0 {
 		opt.TTL = DefaultTTL
@@ -96,7 +103,6 @@ func New(opt Options) (*Agent, error) {
 	}
 	a := &Agent{
 		tr:       opt.Transport,
-		pol:      opt.Policy,
 		caps:     opt.Caps,
 		audit:    opt.Audit,
 		dedupe:   wire.NewDedupe(wire.DedupeWindow, time.Now),
@@ -105,6 +111,7 @@ func New(opt Options) (*Agent, error) {
 		ttl:      opt.TTL,
 		idle:     opt.Idle,
 		hbEvery:  opt.HeartbeatInterval,
+		long:     opt.Long,
 		sessDir:  sessDir,
 		onResult: opt.OnResult,
 		hidB:     opt.HID,
@@ -130,8 +137,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	go a.heartbeatLoop(ctx)
 
-	a.audit.Logf("START policy=%s mode=%s host=%s user=%s ttl=%s agent=%s",
-		a.pol.Mode(), a.caps.Mode, a.caps.Hostname, a.caps.User, a.ttl, a.caps.AgentVersion)
+	a.audit.Logf("START mode=%s host=%s user=%s ttl=%s long=%v agent=%s",
+		a.caps.Mode, a.caps.Hostname, a.caps.User, a.ttl, a.long, a.caps.AgentVersion)
 
 	for {
 		e, err := a.tr.Recv(ctx)
@@ -145,6 +152,13 @@ func (a *Agent) Run(ctx context.Context) error {
 				} else {
 					reason = "transport_error"
 				}
+				a.stopOnce.Do(func() { a.stopReason.Store(reason) })
+			}
+			// An intentional end (ctx cancellation, TTL / idle expiry) is not a
+			// terminal transport failure: TerminalErr must stay nil so callers
+			// do not report it as a relay rejection or fail the process.
+			if ctx.Err() == nil {
+				a.setTerminalErr(err)
 			}
 			a.cleanup(reason)
 			if reason == "transport_error" {
@@ -154,6 +168,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		if err := a.handleEnvelope(ctx, e); err != nil {
 			if errors.Is(err, errPeerBye) {
+				a.stopOnce.Do(func() { a.stopReason.Store("peer_bye") })
 				a.cleanup("peer_bye")
 				return nil
 			}
@@ -242,6 +257,7 @@ func (a *Agent) handleEnvelope(ctx context.Context, e transport.Envelope) error 
 func (a *Agent) sendCaps(ctx context.Context) error {
 	c := a.caps
 	c.TTLLeftS = a.ttlLeftS()
+	c.Long = a.long
 	data, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -255,10 +271,39 @@ func (a *Agent) sendCaps(ctx context.Context) error {
 	return a.tr.Send(ctx, transport.Envelope{Kind: transport.KindCtrl, Body: body})
 }
 
+// ttlLeftS reports the remaining lifetime in seconds. A long-lived session
+// has no deadline, so it reports 0 (multi-session-desktop requirement 3.4).
 func (a *Agent) ttlLeftS() int64 {
+	if a.long {
+		return 0
+	}
 	left := a.started.Add(a.ttl).Sub(time.Now())
 	if left < 0 {
 		return 0
 	}
 	return int64(left.Seconds())
+}
+
+// StopReason returns the exit reason recorded by the most recent Run
+// ("ttl_expired", "idle_timeout", "interrupted", "session_closed",
+// "transport_error" or "peer_bye"); empty before Run starts.
+func (a *Agent) StopReason() string {
+	r, _ := a.stopReason.Load().(string)
+	return r
+}
+
+// TerminalErr returns the transport error that ended the most recent Run, or
+// nil when the session ended without one (peer bye, ctx cancellation, TTL or
+// idle expiry). The long-lived re-pair loop uses it to tell a relay rejection
+// apart from an intentional disconnect.
+func (a *Agent) TerminalErr() error {
+	a.termMu.Lock()
+	defer a.termMu.Unlock()
+	return a.termErr
+}
+
+func (a *Agent) setTerminalErr(err error) {
+	a.termMu.Lock()
+	a.termErr = err
+	a.termMu.Unlock()
 }

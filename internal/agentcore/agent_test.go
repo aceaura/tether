@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/aceaura/tether/internal/caps"
-	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/transport"
 )
@@ -139,7 +137,7 @@ func bigOutputCmd() string {
 	return fmt.Sprintf(`i=0; while [ $i -lt 1200 ]; do echo %s; i=$((i+1)); done`, line)
 }
 
-func newTestAgent(t *testing.T, tr *fakeTransport, mode policy.Mode, opt func(*Options)) (*Agent, string) {
+func newTestAgent(t *testing.T, tr *fakeTransport, opt func(*Options)) (*Agent, string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("TETHER_HOME", home)
@@ -149,12 +147,8 @@ func newTestAgent(t *testing.T, tr *fakeTransport, mode policy.Mode, opt func(*O
 		t.Fatalf("NewAudit: %v", err)
 	}
 	t.Cleanup(func() { _ = audit.Close() })
-	pol, err := policy.New(mode, io.Discard, nil)
-	if err != nil {
-		t.Fatalf("policy.New: %v", err)
-	}
 	o := Options{
-		Transport: tr, Policy: pol, Caps: testCaps(t), Audit: audit,
+		Transport: tr, Caps: testCaps(t), Audit: audit,
 		Secret: testSecret,
 		TTL:    time.Hour, Idle: time.Hour, HeartbeatInterval: time.Hour,
 	}
@@ -183,7 +177,7 @@ func cmd(id, cmdStr string) proto.Command {
 
 func TestHandleCommandHappyPath(t *testing.T) {
 	tr := newFakeTransport()
-	a, auditPath := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, auditPath := newTestAgent(t, tr, nil)
 	res := a.handleCommand(context.Background(), signed(cmd(proto.NewID(), echoCmd())))
 	if res.ID == "" {
 		t.Fatal("command dropped")
@@ -209,7 +203,7 @@ func signed(c proto.Command) proto.Command {
 
 func TestDedupeBeforeExec(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	countFile := filepath.Join(t.TempDir(), "count.txt")
 	c := signed(cmd(proto.NewID(), appendCmd(countFile)))
 	r1 := a.handleCommand(context.Background(), c)
@@ -231,7 +225,7 @@ func TestDedupeBeforeExec(t *testing.T) {
 
 func TestBusyRejectsSecond(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	done := make(chan proto.Result, 1)
 	go func() {
 		done <- a.handleCommand(context.Background(), signed(cmd("slow-id", sleepCmd())))
@@ -255,7 +249,7 @@ func TestBusyRejectsSecond(t *testing.T) {
 
 func TestUnknownShellRejected(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	c := cmd(proto.NewID(), echoCmd())
 	c.Shell = "nosuch"
 	res := a.handleCommand(context.Background(), signed(c))
@@ -269,7 +263,7 @@ func TestUnknownShellRejected(t *testing.T) {
 
 func TestShellDefaultUsed(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	res := a.handleCommand(context.Background(), signed(cmd(proto.NewID(), echoCmd())))
 	if res.Shell != a.caps.ShellDefault {
 		t.Fatalf("Result.Shell=%q, want default %q", res.Shell, a.caps.ShellDefault)
@@ -278,7 +272,7 @@ func TestShellDefaultUsed(t *testing.T) {
 
 func TestBadCwdRejected(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	c := cmd(proto.NewID(), echoCmd())
 	c.Cwd = filepath.Join(t.TempDir(), "does-not-exist")
 	res := a.handleCommand(context.Background(), signed(c))
@@ -290,22 +284,9 @@ func TestBadCwdRejected(t *testing.T) {
 	}
 }
 
-func TestPolicyRejectWritesAudit(t *testing.T) {
-	tr := newFakeTransport()
-	a, auditPath := newTestAgent(t, tr, policy.ModeReadonly, nil)
-	res := a.handleCommand(context.Background(), signed(cmd(proto.NewID(), "rm -rf /tmp/tether-test-nope")))
-	if res.Rejected == "" {
-		t.Fatal("readonly policy did not reject rm")
-	}
-	audit := auditContent(t, auditPath)
-	if !strings.Contains(audit, "REJECTED id="+res.ID) || !strings.Contains(audit, res.Rejected) {
-		t.Fatalf("audit missing REJECTED line with reason; got:\n%s", audit)
-	}
-}
-
 func TestLargeOutputSpillsToFile(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	res := a.handleCommand(context.Background(), signed(cmd(proto.NewID(), bigOutputCmd())))
 	if res.Rejected != "" || res.ExitCode != 0 {
 		t.Fatalf("rejected=%q exit=%d stderr=%q", res.Rejected, res.ExitCode, res.Stderr)
@@ -369,7 +350,7 @@ func byeReason(t *testing.T, tr *fakeTransport) string {
 
 func TestTTLExpiryEmitsBye(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, func(o *Options) { o.TTL = 200 * time.Millisecond })
+	a, _ := newTestAgent(t, tr, func(o *Options) { o.TTL = 200 * time.Millisecond })
 	runUntilExit(t, a)
 	if r := byeReason(t, tr); r != "ttl_expired" {
 		t.Fatalf("bye reason=%q, want ttl_expired", r)
@@ -378,16 +359,56 @@ func TestTTLExpiryEmitsBye(t *testing.T) {
 
 func TestIdleExpiryEmitsBye(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, func(o *Options) { o.Idle = 200 * time.Millisecond })
+	a, _ := newTestAgent(t, tr, func(o *Options) { o.Idle = 200 * time.Millisecond })
 	runUntilExit(t, a)
 	if r := byeReason(t, tr); r != "idle_timeout" {
 		t.Fatalf("bye reason=%q, want idle_timeout", r)
 	}
 }
 
+// A temporary session that ends on its own deadline must stay a clean exit:
+// no terminal transport error, so the process does not fail (requirement 3.3
+// keeps the pre-long-mode behaviour).
+func TestTemporaryExpiryHasNoTerminalErr(t *testing.T) {
+	tr := newFakeTransport()
+	a, _ := newTestAgent(t, tr, func(o *Options) { o.TTL = 200 * time.Millisecond })
+	runUntilExit(t, a)
+	if te := a.TerminalErr(); te != nil {
+		t.Fatalf("TerminalErr=%v, want nil on ttl expiry", te)
+	}
+	if r := a.StopReason(); r != "ttl_expired" {
+		t.Fatalf("StopReason=%q, want ttl_expired", r)
+	}
+}
+
+// A transport that closes on its own is terminal and must be reported as
+// such, with the reason recorded so the long re-pair audit line is not empty.
+func TestTransportCloseRecordsTerminalErrAndReason(t *testing.T) {
+	tr := newFakeTransport()
+	a, _ := newTestAgent(t, tr, nil)
+	done := make(chan error, 1)
+	go func() { done <- a.Run(context.Background()) }()
+	time.Sleep(50 * time.Millisecond)
+	_ = tr.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run returned %v, want nil for session_closed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not exit after transport close")
+	}
+	if te := a.TerminalErr(); te == nil {
+		t.Fatal("TerminalErr=nil, want the transport error")
+	}
+	if r := a.StopReason(); r != "session_closed" {
+		t.Fatalf("StopReason=%q, want session_closed", r)
+	}
+}
+
 func TestCleanupKeepsAudit(t *testing.T) {
 	tr := newFakeTransport()
-	a, auditPath := newTestAgent(t, tr, policy.ModeAuto, func(o *Options) { o.TTL = 200 * time.Millisecond })
+	a, auditPath := newTestAgent(t, tr, func(o *Options) { o.TTL = 200 * time.Millisecond })
 	sessDir := a.sessDir
 	runUntilExit(t, a)
 	if _, err := os.Stat(sessDir); !os.IsNotExist(err) {
@@ -403,7 +424,7 @@ func TestCleanupKeepsAudit(t *testing.T) {
 
 func TestHeartbeatInterval(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, func(o *Options) { o.HeartbeatInterval = 50 * time.Millisecond })
+	a, _ := newTestAgent(t, tr, func(o *Options) { o.HeartbeatInterval = 50 * time.Millisecond })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -444,7 +465,7 @@ func TestScrubEnvInChild(t *testing.T) {
 		t.Setenv(k, "leak-canary-"+k)
 	}
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	res := a.handleCommand(context.Background(), signed(cmd(proto.NewID(), envCmd())))
 	if res.ExitCode != 0 {
 		t.Fatalf("env exit=%d stderr=%q", res.ExitCode, res.Stderr)
@@ -462,7 +483,7 @@ func TestScrubEnvInChild(t *testing.T) {
 
 func TestBadSignatureDropped(t *testing.T) {
 	tr := newFakeTransport()
-	a, auditPath := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, auditPath := newTestAgent(t, tr, nil)
 	c := cmd(proto.NewID(), echoCmd())
 	c.Sig = "deadbeef"
 	res := a.handleCommand(context.Background(), c)
@@ -476,7 +497,7 @@ func TestBadSignatureDropped(t *testing.T) {
 
 func TestPeerByeExits(t *testing.T) {
 	tr := newFakeTransport()
-	a, _ := newTestAgent(t, tr, policy.ModeAuto, nil)
+	a, _ := newTestAgent(t, tr, nil)
 	ctrl := proto.Ctrl{ID: proto.NewID(), TS: time.Now().Unix(), Type: "bye"}
 	proto.SignCtrl(testSecret, &ctrl)
 	body, _ := json.Marshal(ctrl)
@@ -484,5 +505,133 @@ func TestPeerByeExits(t *testing.T) {
 	runUntilExit(t, a)
 	if r := byeReason(t, tr); r != "peer_bye" {
 		t.Fatalf("bye reason=%q, want peer_bye", r)
+	}
+	// The long re-pair loop keys on StopReason: without "peer_bye" it would
+	// pair again instead of ending the session (requirements 3.4, 3.8).
+	if r := a.StopReason(); r != "peer_bye" {
+		t.Fatalf("StopReason=%q, want peer_bye", r)
+	}
+	if te := a.TerminalErr(); te != nil {
+		t.Fatalf("TerminalErr=%v, want nil on peer bye", te)
+	}
+}
+
+// sentCaps returns the manifest carried by the last signed caps ctrl frame.
+func sentCaps(t *testing.T, tr *fakeTransport) caps.Capabilities {
+	t.Helper()
+	for i := len(tr.sent()) - 1; i >= 0; i-- {
+		e := tr.sent()[i]
+		if e.Kind != transport.KindCtrl {
+			continue
+		}
+		var c proto.Ctrl
+		if err := json.Unmarshal(e.Body, &c); err != nil || c.Type != "caps" {
+			continue
+		}
+		var out caps.Capabilities
+		if err := json.Unmarshal(c.Data, &out); err != nil {
+			t.Fatalf("caps data: %v", err)
+		}
+		return out
+	}
+	t.Fatal("no caps ctrl frame was sent")
+	return caps.Capabilities{}
+}
+
+// A long-lived session must survive both the TTL and the idle deadline, keep
+// heartbeating and only end on cancellation (requirement 3.4).
+func TestLongIgnoresTTLAndIdle(t *testing.T) {
+	tr := newFakeTransport()
+	a, auditPath := newTestAgent(t, tr, func(o *Options) {
+		o.Long = true
+		o.TTL = 150 * time.Millisecond
+		o.Idle = 150 * time.Millisecond
+		o.HeartbeatInterval = 50 * time.Millisecond
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	// Several times past both deadlines.
+	time.Sleep(700 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("long session exited on a deadline: err=%v reason=%q", err, a.StopReason())
+	default:
+	}
+	if r := a.StopReason(); r != "" {
+		t.Fatalf("stop reason %q recorded while the session is alive", r)
+	}
+
+	var hbs []proto.Heartbeat
+	for _, e := range tr.sent() {
+		if e.Kind != transport.KindHB {
+			continue
+		}
+		var h proto.Heartbeat
+		if err := json.Unmarshal(e.Body, &h); err != nil {
+			t.Fatal(err)
+		}
+		hbs = append(hbs, h)
+	}
+	if len(hbs) < 3 {
+		t.Fatalf("got %d heartbeats past both deadlines, want >=3", len(hbs))
+	}
+	for _, h := range hbs {
+		if h.TTLLeftS != 0 {
+			t.Fatalf("long heartbeat TTLLeftS=%d, want 0", h.TTLLeftS)
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("long session did not exit after cancellation")
+	}
+	if r := byeReason(t, tr); r != "interrupted" {
+		t.Fatalf("bye reason=%q, want interrupted", r)
+	}
+	if !strings.Contains(auditContent(t, auditPath), "long=true") {
+		t.Fatal("START audit line does not carry long=true")
+	}
+}
+
+// caps must expose the session mode and report no remaining TTL in long mode
+// (requirement 3.7).
+func TestLongCapsReportMode(t *testing.T) {
+	tr := newFakeTransport()
+	a, _ := newTestAgent(t, tr, func(o *Options) { o.Long = true })
+	if got := a.ttlLeftS(); got != 0 {
+		t.Fatalf("ttlLeftS()=%d, want 0 in long mode", got)
+	}
+	if err := a.sendCaps(context.Background()); err != nil {
+		t.Fatalf("sendCaps: %v", err)
+	}
+	c := sentCaps(t, tr)
+	if !c.Long {
+		t.Fatal("caps.Long=false, want true")
+	}
+	if c.TTLLeftS != 0 {
+		t.Fatalf("caps.TTLLeftS=%d, want 0", c.TTLLeftS)
+	}
+}
+
+// A temporary session keeps its TTL countdown in caps.
+func TestTemporaryCapsKeepTTL(t *testing.T) {
+	tr := newFakeTransport()
+	a, _ := newTestAgent(t, tr, nil)
+	if err := a.sendCaps(context.Background()); err != nil {
+		t.Fatalf("sendCaps: %v", err)
+	}
+	c := sentCaps(t, tr)
+	if c.Long {
+		t.Fatal("caps.Long=true for a temporary session")
+	}
+	if c.TTLLeftS <= 0 {
+		t.Fatalf("caps.TTLLeftS=%d, want >0", c.TTLLeftS)
 	}
 }

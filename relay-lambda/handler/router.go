@@ -23,11 +23,35 @@ type Caller struct {
 
 // Router routes $connect / $disconnect / $default to the handlers.
 type Router struct {
-	Store         *relay.Store
+	Store *relay.Store
+	// SessionTTLSec is the SHORT-lived session lifetime (SESSION_TTL_SEC):
+	// exp = now + SessionTTLSec + SessionGrace. Long sessions ignore it.
 	SessionTTLSec int64
+	// LeaseSec / DetachedGraceSec / ConnectMaxPerIP override the compiled-in
+	// relay-lambda defaults (LEASE_SEC / DETACHED_GRACE_SEC /
+	// CONNECT_MAX_PER_IP). Zero keeps the defaults.
+	LeaseSec         int64
+	DetachedGraceSec int64
+	ConnectMaxPerIP  int
 	// Posters builds the delivery client for an event's domain/stage; tests
 	// inject a mock factory.
 	Posters func(domain, stage string) ConnectionPoster
+}
+
+// leaseSec is the effective long-session lease length in seconds.
+func (r *Router) leaseSec() int64 {
+	if r.LeaseSec > 0 {
+		return r.LeaseSec
+	}
+	return int64(relay.LeaseSec)
+}
+
+// connectMaxPerIP is the effective $connect budget per IP per window.
+func (r *Router) connectMaxPerIP() int {
+	if r.ConnectMaxPerIP > 0 {
+		return r.ConnectMaxPerIP
+	}
+	return relay.ConnectMaxPerIP
 }
 
 // frameError is an error that maps to a specific err-frame code. Anything

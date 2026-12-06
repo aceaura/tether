@@ -1,102 +1,92 @@
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
+import 'package:window_manager/window_manager.dart';
 
-import 'agent/elevated_host.dart';
 import 'agent/models.dart';
 import 'services/elevation.dart';
 import 'services/single_instance.dart';
 import 'services/tray_service.dart';
 import 'services/window_service.dart';
 import 'state/agent_controller.dart';
-import 'state/agent_sessions.dart';
 import 'state/controller_controller.dart';
-import 'state/state_mirror.dart';
+import 'state/session_manager.dart';
 import 'theme.dart';
 import 'ui/config_view.dart';
-import 'ui/controller_config_view.dart';
-import 'ui/controller_run_view.dart';
-import 'ui/role_view.dart';
 import 'ui/run_view.dart';
+import 'ui/session_common.dart';
+import 'ui/session_create_view.dart';
+import 'ui/session_list_view.dart';
 import 'ui/title_bar.dart';
 import 'ui/toast.dart';
 
+/// 会话管理页需要的最小窗口尺寸（design.md 尺寸：1060×700 → 1180×720）。
+const kDesktopMinSize = Size(1180, 720);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final agent = AgentController();
-  final elevated = AgentController(
-    host: ElevatedHost(p.join(tetherHome(), 'elevated')),
-    mirror: StateMirror(tetherHome(), prefix: 'ui-elevated'),
-    elevated: true,
-  );
-  final sessions = AgentSessions(normal: agent, elevated: elevated);
-  agent.state.elevated = await probeElevated();
-  final side = ControllerController();
   final window = WindowService();
-  final role = ValueNotifier<ClientRole?>(agent.autoStart ? ClientRole.agent : null);
+  final manager = SessionManager(selfElevated: await probeElevated());
 
   final primary = await SingleInstance.acquire(onShow: window.show);
   if (!primary) {
-    agent.dispose();
-    elevated.dispose();
-    side.dispose();
+    manager.dispose();
     exit(0);
   }
 
+  Future<void> stopAll() async {
+    for (final e in manager.sessions) {
+      await manager.stop(e.id);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+  }
+
   final tray = TrayService(
-    agent: agent,
-    sessions: sessions,
-    side: side,
+    manager: manager,
     onShow: window.show,
-    onCopyPair: () {
-      final code = sessions.current.state.pairCode;
-      if (code.isNotEmpty) Clipboard.setData(ClipboardData(text: code));
-    },
-    onCopySkill: side.copySkillText,
     onQuit: () async {
-      if (role.value == ClientRole.controller) {
-        await side.disconnect();
-      } else {
-        sessions.stop();
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await stopAll();
       exit(0);
     },
   );
-  role.addListener(() => tray.setRole(role.value));
 
+  /// 关闭主窗口：任一会话存活时隐藏到托盘；否则停掉全部会话后退出。
   Future<void> handleClose() async {
     if (tray.degraded) {
       window.minimize();
       return;
     }
-    final live = role.value == ClientRole.controller ? side.live : sessions.anyLive;
-    if (live) {
+    if (manager.anyLive) {
       window.hide();
       return;
     }
-    if (role.value == ClientRole.controller) {
-      await side.disconnect();
-    } else {
-      sessions.stop();
-    }
+    await stopAll();
     exit(0);
   }
 
   await window.init();
-  await tray.init();
-  tray.setRole(role.value);
-  if (tray.degraded) {
-    agent.note(LogTag.warn, 'no tray on this platform — closing the window minimizes it');
+  _applyWindowBaseline();
+
+  // 窗口标题反映会话数量与最严重状态（Requirement 6.5）。
+  String lastTitle = '';
+  void syncTitle() {
+    final w = WindowManager.instance.getCurrent();
+    if (w == null) return;
+    final title = 'Tether Desktop · ${sessionSummary(manager)}';
+    if (title == lastTitle) return;
+    lastTitle = title;
+    w.title = title;
   }
 
+  await tray.init();
+  manager.addListener(syncTitle);
+  syncTitle();
+
+  // 长期被控端会话自动重新启动；临时会话与控制端会话保持已停止（Requirement 1.6）。
+  await manager.restore();
+
   runApp(TetherApp(
-    controller: agent,
-    sessions: sessions,
-    side: side,
-    role: role,
+    sessions: manager,
     onClose: handleClose,
     onMinimize: window.minimize,
     onMaximize: window.toggleMaximize,
@@ -104,32 +94,72 @@ Future<void> main() async {
 
   WidgetsBinding.instance.addPostFrameCallback((_) {
     window.attachClose(handleClose);
-    if (agent.autoStart) sessions.start();
   });
 }
 
-class TetherApp extends StatelessWidget {
-  TetherApp({
+/// 会话管理页比单角色页更宽：最小窗口与默认尺寸都是 1180×720。
+void _applyWindowBaseline() {
+  final w = WindowManager.instance.getCurrent();
+  if (w == null) return;
+  w.minimumSize = kDesktopMinSize.toNative();
+  w.setSize(kDesktopMinSize.toNative(), false);
+  w.center();
+}
+
+class TetherApp extends StatefulWidget {
+  const TetherApp({
     super.key,
-    required this.controller,
-    AgentSessions? sessions,
+    this.sessions,
+    this.controller,
     this.side,
-    this.role,
     this.onClose,
     this.onMinimize,
     this.onMaximize,
-  }) : sessions = sessions ?? AgentSessions(normal: controller);
+  });
 
-  final AgentController controller;
-  final AgentSessions sessions;
+  /// 多会话运行态；正式应用总是传它。
+  final SessionManager? sessions;
+
+  /// 单会话嵌入（冒烟测试 / 既有集成用例）：没有 [sessions] 时按旧的单角色体渲染。
+  final AgentController? controller;
   final ControllerController? side;
 
-  /// null while the role picker is showing; absent entirely for agent-only
-  /// embeds (tests, unattended runs).
-  final ValueNotifier<ClientRole?>? role;
   final VoidCallback? onClose;
   final VoidCallback? onMinimize;
   final VoidCallback? onMaximize;
+
+  @override
+  State<TetherApp> createState() => _TetherAppState();
+}
+
+class _TetherAppState extends State<TetherApp> {
+  /// 0 = 会话管理页，1 = 会话创建页。
+  final ValueNotifier<int> _page = ValueNotifier<int>(0);
+  final ValueNotifier<String?> _selected = ValueNotifier<String?>(null);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.sessions?.addListener(_ensureSelection);
+    _ensureSelection();
+  }
+
+  @override
+  void dispose() {
+    widget.sessions?.removeListener(_ensureSelection);
+    _page.dispose();
+    _selected.dispose();
+    super.dispose();
+  }
+
+  /// 选中项失效（被移除 / 清单为空）时回落到第一条。
+  void _ensureSelection() {
+    final m = widget.sessions;
+    if (m == null) return;
+    final cur = _selected.value;
+    if (cur != null && m.byId(cur) != null) return;
+    _selected.value = m.sessions.isEmpty ? null : m.sessions.first.id;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -142,81 +172,115 @@ class TetherApp extends StatelessWidget {
   }
 
   Widget _shell() {
-    final r = role;
-    if (r == null || side == null) return _stack(_agentToast());
-    return ValueListenableBuilder<ClientRole?>(
-      valueListenable: r,
-      builder: (context, picked, _) =>
-          _stack(picked == ClientRole.controller ? _controllerToast() : _agentToast()),
-    );
-  }
-
-  Widget _stack(Widget toast) => Stack(
+    final m = widget.sessions;
+    if (m == null) return _legacyShell();
+    return ValueListenableBuilder<int>(
+      valueListenable: _page,
+      builder: (context, page, _) => Stack(
         children: [
           Column(
             children: [
               TitleBar(
-                onClose: onClose ?? () {},
-                onMinimize: onMinimize ?? () {},
-                onMaximize: onMaximize ?? () {},
+                onClose: widget.onClose ?? () {},
+                onMinimize: widget.onMinimize ?? () {},
+                onMaximize: widget.onMaximize ?? () {},
+                center: _PageSwitch(page: page, onChanged: (v) => _page.value = v),
               ),
-              Expanded(child: _body()),
+              Expanded(
+                child: page == 0
+                    ? ValueListenableBuilder<String?>(
+                        valueListenable: _selected,
+                        builder: (context, selected, _) => SessionListView(
+                          manager: m,
+                          selectedId: selected,
+                          onSelect: (id) => _selected.value = id,
+                          onNew: () => _page.value = 1,
+                        ),
+                      )
+                    : SessionCreateView(
+                        manager: m,
+                        onCreated: (entry) {
+                          _selected.value = entry.id;
+                          _page.value = 0;
+                        },
+                      ),
+              ),
             ],
           ),
-          Positioned(right: 16, bottom: 16, child: toast),
         ],
+      ),
+    );
+  }
+
+  /// 单会话嵌入体（没有 [TetherApp.sessions]）：沿用旧的配置 / 运行两态。
+  Widget _legacyShell() {
+    final c = widget.controller;
+    if (c == null) return const SizedBox.shrink();
+    return Stack(
+      children: [
+        Column(
+          children: [
+            TitleBar(
+              onClose: widget.onClose ?? () {},
+              onMinimize: widget.onMinimize ?? () {},
+              onMaximize: widget.onMaximize ?? () {},
+            ),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: c,
+                builder: (context, _) => c.state.status != SessionStatus.config
+                    ? RunView(controller: c)
+                    : ConfigView(controller: c),
+              ),
+            ),
+          ],
+        ),
+        Positioned(
+          right: 16,
+          bottom: 16,
+          child: ErrorToast(
+            source: c,
+            error: () => c.configError,
+            clear: () => c.configError = null,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 标题栏右侧的两段切换：「会话」/「新建」。
+class _PageSwitch extends StatelessWidget {
+  const _PageSwitch({required this.page, required this.onChanged});
+
+  final int page;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _seg('page-sessions', '会话', page == 0, () => onChanged(0)),
+        const SizedBox(width: 6),
+        _seg('page-new', '新建', page == 1, () => onChanged(1)),
+      ],
+    );
+  }
+
+  Widget _seg(String key, String label, bool on, VoidCallback tap) => GestureDetector(
+        key: Key(key),
+        onTap: tap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+          decoration: BoxDecoration(
+            color: on ? C.cyanDk : Colors.transparent,
+            border: Border.all(color: on ? C.cyan : C.line2),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(label,
+              style: C.sansStyle(
+                  size: 12, color: on ? C.cyan : C.dim, w: on ? FontWeight.w600 : FontWeight.w400)),
+        ),
       );
-
-  Widget _agentToast() {
-    final c = sessions.normal;
-    return ErrorToast(
-      source: c,
-      error: () => c.configError,
-      clear: () => c.configError = null,
-    );
-  }
-
-  Widget _controllerToast() {
-    final c = side!;
-    return ErrorToast(
-      source: c,
-      error: () => c.configError,
-      clear: () => c.configError = null,
-    );
-  }
-
-  Widget _body() {
-    final r = role;
-    if (r == null || side == null) return _agentBody();
-    return ValueListenableBuilder<ClientRole?>(
-      valueListenable: r,
-      builder: (context, picked, _) {
-        if (picked == null) return RoleView(onPick: (v) => r.value = v);
-        if (picked == ClientRole.controller) return _controllerBody();
-        return _agentBody();
-      },
-    );
-  }
-
-  Widget _agentBody() => ListenableBuilder(
-        listenable: sessions,
-        builder: (context, _) {
-          return sessions.showRun
-              ? RunView(sessions: sessions)
-              : ConfigView(sessions: sessions, onSwitchRole: role == null ? null : () => role!.value = null);
-        },
-      );
-
-  Widget _controllerBody() {
-    final s = side!;
-    return ListenableBuilder(
-      listenable: s,
-      builder: (context, _) {
-        final cfg = s.state.status == SessionStatus.config;
-        return cfg
-            ? ControllerConfigView(controller: s, onSwitchRole: () => role!.value = null)
-            : ControllerRunView(controller: s);
-      },
-    );
-  }
 }

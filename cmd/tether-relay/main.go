@@ -25,6 +25,9 @@ func main() {
 	cert := flag.String("cert", "", "TLS certificate file; with -key serves wss://")
 	key := flag.String("key", "", "TLS private key file; with -cert serves wss://")
 	verbose := flag.Bool("v", false, "verbose per-frame JSON logging (never logs frame bodies)")
+	lease := flag.Duration("lease", LeaseSec, "long-session lease; renewed by activity while the session is alive")
+	detachedGrace := flag.Duration("detached-grace", DetachedGraceSec, "how long a long session survives after both sides detach")
+	connectMax := flag.Int("connect-max-per-ip", ConnectMaxPerIP, "dial budget per IP per rate window (resume dials no longer consume the hello budget)")
 	flag.Parse()
 
 	if (*cert == "") != (*key == "") {
@@ -32,7 +35,11 @@ func main() {
 		os.Exit(2)
 	}
 
-	r := newRelay(defaultConfig(), os.Stderr, *verbose)
+	cfg := defaultConfig()
+	cfg.leaseSec = *lease
+	cfg.detachedGraceSec = *detachedGrace
+	cfg.connectMaxPerIP = *connectMax
+	r := newRelay(cfg, os.Stderr, *verbose)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", r.handleWS)

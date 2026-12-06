@@ -108,7 +108,7 @@ class _RailState extends State<Rail> {
               const SizedBox(height: 6),
               Text(s.relay, maxLines: 2, overflow: TextOverflow.ellipsis, style: C.monoStyle(size: 11.5, color: C.dim)),
               const SizedBox(height: 4),
-              Text('mode ${s.mode} · policy ${s.policy}', style: C.monoStyle(size: 11.5, color: C.dim)),
+              Text('mode ${s.mode}', style: C.monoStyle(size: 11.5, color: C.dim)),
               const SizedBox(height: 4),
               Text(s.elevated ? '权限 管理员/root' : '权限 普通用户',
                   key: const Key('rail-privilege'), style: C.monoStyle(size: 11.5, color: s.elevated ? C.amber : C.dim)),

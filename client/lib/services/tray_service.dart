@@ -1,45 +1,33 @@
+import 'dart:async';
+
 import 'package:tray_manager/tray_manager.dart';
 
 import '../agent/models.dart';
-import '../state/agent_controller.dart';
-import '../state/agent_sessions.dart';
-import '../state/controller_controller.dart';
+import '../state/session_manager.dart';
+import '../ui/session_common.dart';
 
-/// Tray icon + menu (R6.2-R6.6). Where the platform has no tray the service
-/// reports [degraded] and the app falls back to close = minimize. The menu
-/// follows the active role: pair code / stop session for the agent, skill text
-/// / disconnect for the controller.
+/// 托盘图标 + 菜单（Requirement 1.5 / 6.5 / 6.6）。
+///
+/// 由 [SessionManager] 驱动：菜单列出**全部会话**（状态 + 名称）并逐条提供
+/// 停止 / 断开（未存活的会话给「启动」），另保留「显示主窗口」与
+/// 「退出 Tether Desktop」。平台没有托盘时 [degraded] 为 true，关闭主窗口
+/// 退化为最小化。
+///
+/// 坑：tray_manager 的菜单项必须**逐项** `addListener`，否则点击全部失效。
 class TrayService {
-  TrayService({
-    required this.agent,
-    this.sessions,
-    required this.side,
-    required this.onShow,
-    required this.onCopyPair,
-    required this.onCopySkill,
-    required this.onQuit,
-  });
+  TrayService({required this.manager, required this.onShow, required this.onQuit});
 
-  final AgentController agent;
-  final AgentSessions? sessions;
-  final ControllerController? side;
+  final SessionManager manager;
   final void Function() onShow;
-  final void Function() onCopyPair;
-  final void Function() onCopySkill;
   final Future<void> Function() onQuit;
 
   TrayIcon? _icon;
-  MenuItem? _statusItem;
-  MenuItem? _copyItem;
-  MenuItem? _stopItem;
-  final Map<MenuItemId, String> _actions = {};
+  Menu? _menu;
+  final List<MenuItem> _items = [];
   bool degraded = false;
-  ClientRole? _role;
   String _lastIcon = '';
-  String _lastLabel = '';
   String _lastTooltip = '';
-  String _lastCopy = '';
-  String _lastStop = '';
+  String _lastSignature = '';
 
   Future<void> init() async {
     if (!TrayManager.instance.isSupported()) {
@@ -53,77 +41,92 @@ class TrayService {
       return;
     }
     _icon = icon;
-    _statusItem = _add(menu, '状态: 选择角色', 'status');
-    _statusItem?.isEnabled = false;
-    menu.addSeparator();
-    _add(menu, '显示主窗口', 'show');
-    _copyItem = _add(menu, '复制配对码', 'copy');
-    _stopItem = _add(menu, '停止会话', 'stop');
-    menu.addSeparator();
-    _add(menu, '退出 Tether Desktop', 'quit');
-    icon.setContextMenu(menu);
+    _menu = menu;
     icon.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
     icon.setTooltip('Tether Desktop');
     icon.addListener((event) {
       if (event is TrayIconDoubleClickedEvent || event is TrayIconClickedEvent) onShow();
     });
     icon.setVisible(true);
-    (sessions ?? agent).addListener(sync);
-    side?.addListener(sync);
+    manager.addListener(sync);
+    _lastSignature = _signature();
+    _rebuild();
     sync();
   }
 
-  void setRole(ClientRole? role) {
-    _role = role;
-    sync();
-  }
+  /// 停止监听（进程退出前可调用）。
+  void dispose() => manager.removeListener(sync);
 
-  /// Item clicks arrive on the item's own listener; the menu only reports
-  /// open/close.
-  MenuItem? _add(Menu menu, String label, String action) {
+  /// 新增一个菜单项并挂上自己的点击监听。
+  MenuItem? _add(String label, String action, {bool enabled = true}) {
+    final menu = _menu;
+    if (menu == null) return null;
     final item = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
     if (item == null) return null;
-    _actions[item.id] = action;
+    // 动作字符串在创建时就捕获：菜单重建后旧条目仍能完成自己的回调。
     item.addListener((event) {
-      if (event is MenuItemClickedEvent) _handle(_actions[event.itemId]);
+      if (event is MenuItemClickedEvent) _handle(action);
     });
+    item.isEnabled = enabled;
     menu.addItem(item);
+    _items.add(item);
     return item;
   }
 
-  bool get _isController => _role == ClientRole.controller && side != null;
-
-  void _handle(String? action) {
-    switch (action) {
-      case 'show':
-        onShow();
-      case 'copy':
-        if (_isController) {
-          onCopySkill();
-        } else {
-          onCopyPair();
-        }
+  void _handle(String action) {
+    if (action == 'show') {
+      onShow();
+      return;
+    }
+    if (action == 'quit') {
+      onQuit();
+      return;
+    }
+    final i = action.indexOf(':');
+    if (i < 0) return;
+    final verb = action.substring(0, i);
+    final id = action.substring(i + 1);
+    switch (verb) {
       case 'stop':
-        if (_isController) {
-          side!.disconnect();
-        } else if (sessions != null) {
-          sessions!.stop();
-        } else {
-          agent.stop();
+        manager.stop(id);
+      case 'start':
+        manager.start(id);
+    }
+  }
+
+  /// 只有会话清单的内容变了才重建菜单（每会话每秒都会 notify，不能每次重建）。
+  String _signature() => manager.sessions
+      .map((e) => '${e.id}|${e.status.name}|${displayName(e)}|${e.live}|${e.isAgent}')
+      .join('\n');
+
+  void _rebuild() {
+    final menu = _menu;
+    if (menu == null) return;
+    final retired = List<MenuItem>.from(_items);
+    _items.clear();
+    menu.clear();
+
+    for (final e in buildTrayEntries(manager)) {
+      if (e.separatorBefore) menu.addSeparator();
+      _add(e.label, e.action, enabled: e.enabled);
+    }
+    _icon?.setContextMenu(menu);
+
+    // 旧条目延后释放：点击回调可能正在执行，条目必须活过自己的回调。
+    if (retired.isNotEmpty) {
+      Timer.run(() {
+        for (final item in retired) {
+          item.dispose();
         }
-      case 'quit':
-        onQuit();
+      });
     }
   }
 
   void sync() {
     final icon = _icon;
     if (icon == null) return;
-    final e = sessions?.elevated;
-    final status = _isController
-        ? side!.state.status
-        : (e != null && e.live && !agent.live ? e.state.status : agent.state.status);
-    final name = switch (status) {
+    final worst = manager.worstStatus;
+    final name = switch (worst) {
       SessionStatus.paired => 'tray-green.png',
       SessionStatus.starting || SessionStatus.pairing => 'tray.png',
       SessionStatus.retrying || SessionStatus.error => 'tray-red.png',
@@ -137,48 +140,16 @@ class TrayService {
       }
     }
 
-    final detail = switch (_role) {
-      ClientRole.controller => side!.state.sessionName,
-      ClientRole.agent => (sessions?.current ?? agent).state.pairCode,
-      null => '',
-    };
-    final showDetail = _role == ClientRole.controller
-        ? status == SessionStatus.paired || status == SessionStatus.pairing
-        : status == SessionStatus.pairing || status == SessionStatus.paired;
-    final label = _role == null
-        ? '状态: 选择角色'
-        : '状态: ${statusLabel(status)}${showDetail && detail.isNotEmpty ? ' · $detail' : ''}';
-    if (label != _lastLabel) {
-      _statusItem?.label = label;
-      _lastLabel = label;
-    }
-
-    final copy = _isController ? '复制 skill 文本' : '复制配对码';
-    if (copy != _lastCopy) {
-      _copyItem?.label = copy;
-      _lastCopy = copy;
-    }
-    final stop = _isController ? '断开连接' : '停止会话';
-    if (stop != _lastStop) {
-      _stopItem?.label = stop;
-      _lastStop = stop;
-    }
-
-    final tooltip = _role == null ? 'Tether Desktop' : 'Tether Desktop · ${statusLabel(status)}';
+    final tooltip = 'Tether Desktop · ${sessionSummary(manager)}';
     if (tooltip != _lastTooltip) {
       icon.setTooltip(tooltip);
       _lastTooltip = tooltip;
     }
-  }
 
-  static String statusLabel(SessionStatus s) => switch (s) {
-        SessionStatus.config => '未启动',
-        SessionStatus.starting => '连接中',
-        SessionStatus.pairing => '等待配对',
-        SessionStatus.retrying => '重连中',
-        SessionStatus.paired => '已配对',
-        SessionStatus.stopping => '停止中',
-        SessionStatus.stopped => '已停止',
-        SessionStatus.error => '异常',
-      };
+    final signature = _signature();
+    if (signature != _lastSignature) {
+      _lastSignature = signature;
+      _rebuild();
+    }
+  }
 }

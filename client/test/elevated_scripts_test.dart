@@ -27,14 +27,14 @@ void main() {
   test('run.sh backgrounds the agent and records pid + exit code', () {
     final s = buildRunSh(
       binary: '/opt/tether-agent',
-      args: ['-relay', 'wss://relay', '-policy', 'auto'],
+      args: ['-relay', 'wss://relay', '-mode', 'gui'],
       env: {'TETHER_HOME': '/home/u/.tether', 'HTTPS_PROXY': 'http://127.0.0.1:7897'},
       logPath: '/tmp/elevated/agent.log',
       dir: '/tmp/elevated',
     );
     expect(s, startsWith('#!/bin/sh'));
     expect(s, contains('export HTTPS_PROXY'));
-    expect(s, contains('nohup "/opt/tether-agent" "-relay" "wss://relay" "-policy" "auto"'));
+    expect(s, contains('nohup "/opt/tether-agent" "-relay" "wss://relay" "-mode" "gui"'));
     expect(s, contains('> "/tmp/elevated/agent.log" 2>&1 &'));
     expect(s, contains('pid=\$!'));
     expect(s, contains('wait "\$pid"'));

@@ -525,3 +525,5 @@ Unix PTY / Windows ConPTY，支持交互式命令。（`design.md §16` 的全�
 ### 任务 24：中转加固与后端决策
 
 自定义域名、WAF 速率规则、`sqs` 后端的长期去留决策。
+本文件为历史执行记录；权限管理与 `-elevate` 双会话模式已被 `.kiro/specs/remove-policy-single-session/` 取代
+已被 multi-session-desktop 取代（会话模型与 UI 结构），历史条目保留不改写。

@@ -293,8 +293,14 @@ type pairFixture struct {
 
 // setupPair runs the v2 hello/hs/pair sequence (design.md §4.5): hello_ok
 // carries the sid, the pending agent stashes hs{seq:1} into the slot, and the
-// client's paired carries pek = that msg1.
+// client's paired carries pek = that msg1. The session is short-lived.
 func setupPair(t *testing.T, m *mockPoster, r *Router) pairFixture {
+	t.Helper()
+	return setupPairMode(t, m, r, false)
+}
+
+// setupPairMode is setupPair with hello.long selectable.
+func setupPairMode(t *testing.T, m *mockPoster, r *Router, long bool) pairFixture {
 	t.Helper()
 	fx := pairFixture{
 		ip: randIP(), ph: rid() + rid(),
@@ -303,7 +309,7 @@ func setupPair(t *testing.T, m *mockPoster, r *Router) pairFixture {
 	}
 	connect(t, r, fx.agentConn, fx.ip)
 	sendFrame(t, r, fx.agentConn, fx.ip, wire.Frame{
-		T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: fx.ph, TTLSec: 3600,
+		T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: fx.ph, TTLSec: 3600, Long: long,
 	})
 	hok, ok := m.firstOfType(fx.agentConn, wire.TypeHelloOK)
 	if !ok || hok.Sid == "" {
@@ -803,5 +809,256 @@ func TestLogsNeverContainBody(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &v); err != nil {
 			t.Fatalf("log line is not single-line JSON: %q", line)
 		}
+	}
+}
+
+// ---- long-session lease (requirement 4.2 / 4.4 / 4.5 / 4.6) ----
+
+// TestPairEchoesLongOnBothSides: a hello with long=true yields a leased
+// session record and BOTH paired frames echo long.
+func TestPairEchoesLongOnBothSides(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	fx := setupPairMode(t, m, r, true)
+	af, _ := m.firstOfType(fx.agentConn, wire.TypePaired)
+	cf, _ := m.firstOfType(fx.clientConn, wire.TypePaired)
+	if !af.Long || !cf.Long {
+		t.Fatalf("paired must echo long on both sides: agent=%v client=%v", af.Long, cf.Long)
+	}
+	si, err := s.GetSession(context.Background(), fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if !si.Long {
+		t.Fatal("session record must be marked long")
+	}
+	want := time.Now().Unix() + r.leaseSec()
+	if si.Exp < want-5 || si.Exp > want+5 {
+		t.Fatalf("long session exp = %d, want ≈ now+LeaseSec (%d)", si.Exp, want)
+	}
+}
+
+// TestPairShortSessionUnchanged: without hello.long nothing changes — no
+// long echo and exp = now + ttl + grace.
+func TestPairShortSessionUnchanged(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	fx := setupPair(t, m, r)
+	af, _ := m.firstOfType(fx.agentConn, wire.TypePaired)
+	cf, _ := m.firstOfType(fx.clientConn, wire.TypePaired)
+	if af.Long || cf.Long {
+		t.Fatalf("short session must not echo long: agent=%v client=%v", af.Long, cf.Long)
+	}
+	si, err := s.GetSession(context.Background(), fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if si.Long {
+		t.Fatal("short session record must not be marked long")
+	}
+	want := time.Now().Unix() + r.SessionTTLSec + int64(relay.SessionGrace.Seconds())
+	if si.Exp < want-5 || si.Exp > want+5 {
+		t.Fatalf("short session exp = %d, want ≈ now+ttl+grace (%d)", si.Exp, want)
+	}
+}
+
+// TestResumeEchoesLongAndRenews: after both ends detach the record expires
+// at now+DetachedGrace; a resume echoes long and restores the full lease.
+func TestResumeEchoesLongAndRenews(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	ctx := context.Background()
+	fx := setupPairMode(t, m, r, true)
+	doHandle(t, r, wsEvent("$disconnect", fx.agentConn, fx.ip, ""))
+	doHandle(t, r, wsEvent("$disconnect", fx.clientConn, fx.ip, ""))
+	si, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session after both detached: %v", err)
+	}
+	pressed := time.Now().Unix() + int64(relay.DetachedGrace.Seconds())
+	if si.Exp > pressed+5 {
+		t.Fatalf("both detached did not press exp: %d, want <= %d", si.Exp, pressed)
+	}
+
+	newConn := "c-" + rid()
+	connect(t, r, newConn, fx.ip)
+	sendFrame(t, r, newConn, fx.ip, wire.Frame{
+		T: wire.TypeResume, V: wire.ProtocolVersion, Sid: fx.sid, Ticket: fx.tkAgent,
+	})
+	resumed, ok := m.firstOfType(newConn, wire.TypeResumed)
+	if !ok {
+		t.Fatalf("no resumed frame (err=%q)", m.lastErrCode(newConn))
+	}
+	if !resumed.Long {
+		t.Fatal("resumed must echo long")
+	}
+	si, err = s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session after resume: %v", err)
+	}
+	want := time.Now().Unix() + r.leaseSec()
+	if si.Exp < want-5 || si.Exp > want+5 {
+		t.Fatalf("resume did not renew: exp = %d, want ≈ %d", si.Exp, want)
+	}
+}
+
+// TestResumeShortSessionDoesNotRenew: the short-lived path keeps its fixed
+// expiry across a resume.
+func TestResumeShortSessionDoesNotRenew(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	ctx := context.Background()
+	fx := setupPair(t, m, r)
+	before, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	doHandle(t, r, wsEvent("$disconnect", fx.agentConn, fx.ip, ""))
+	newConn := "c-" + rid()
+	connect(t, r, newConn, fx.ip)
+	sendFrame(t, r, newConn, fx.ip, wire.Frame{
+		T: wire.TypeResume, V: wire.ProtocolVersion, Sid: fx.sid, Ticket: fx.tkAgent,
+	})
+	resumed, ok := m.firstOfType(newConn, wire.TypeResumed)
+	if !ok {
+		t.Fatalf("no resumed frame (err=%q)", m.lastErrCode(newConn))
+	}
+	if resumed.Long {
+		t.Fatal("short session must not echo long on resumed")
+	}
+	after, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session after resume: %v", err)
+	}
+	if after.Exp != before.Exp {
+		t.Fatalf("short session exp changed on resume: %d -> %d", before.Exp, after.Exp)
+	}
+}
+
+// TestDataAndPingRenewLongSession: activity renews the lease once less than
+// half of it is left, and back-to-back activity is throttled away.
+func TestDataAndPingRenewLongSession(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	ctx := context.Background()
+	fx := setupPairMode(t, m, r, true)
+
+	base := time.Now()
+	var offset time.Duration
+	s.Now = func() time.Time { return base.Add(offset) }
+	half := time.Duration(r.leaseSec()/2+60) * time.Second
+
+	// data renews the session AND the calling connection record
+	offset = half
+	want := s.LeaseExpiry()
+	sendFrame(t, r, fx.clientConn, fx.ip, dataFrame(fx.sid, "m-"+rid(), 0, true, "x"))
+	after, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if after.Exp != want {
+		t.Fatalf("data did not renew: exp = %d, want %d", after.Exp, want)
+	}
+	ci, err := s.GetConn(ctx, fx.clientConn)
+	if err != nil {
+		t.Fatalf("get conn: %v", err)
+	}
+	if ci.Exp != want {
+		t.Fatalf("connection record was not renewed: exp = %d, want %d", ci.Exp, want)
+	}
+
+	// immediate repeat activity must be throttled (no new write)
+	sendFrame(t, r, fx.clientConn, fx.ip, dataFrame(fx.sid, "m-"+rid(), 0, true, "y"))
+	again, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if again.Exp != want {
+		t.Fatalf("renewal was not throttled: exp = %d, want %d", again.Exp, want)
+	}
+
+	// ping renews once the lease has run down again
+	offset = 2 * half
+	want2 := s.LeaseExpiry()
+	sendFrame(t, r, fx.clientConn, fx.ip, wire.Frame{T: wire.TypePing})
+	if _, ok := m.firstOfType(fx.clientConn, wire.TypePong); !ok {
+		t.Fatalf("no pong (err=%q)", m.lastErrCode(fx.clientConn))
+	}
+	afterPing, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session after ping: %v", err)
+	}
+	if afterPing.Exp != want2 {
+		t.Fatalf("ping did not renew: exp = %d, want %d", afterPing.Exp, want2)
+	}
+}
+
+// TestShortSessionNeverRenewed: activity on a short-lived session must leave
+// its fixed exp alone (requirement 4.4).
+func TestShortSessionNeverRenewed(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	ctx := context.Background()
+	fx := setupPair(t, m, r)
+	before, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+
+	base := time.Now()
+	s.Now = func() time.Time { return base.Add(time.Duration(r.leaseSec()/2+60) * time.Second) }
+	sendFrame(t, r, fx.clientConn, fx.ip, dataFrame(fx.sid, "m-"+rid(), 0, true, "x"))
+	sendFrame(t, r, fx.clientConn, fx.ip, wire.Frame{T: wire.TypePing})
+	after, err := s.GetSession(ctx, fx.sid)
+	if err != nil {
+		t.Fatalf("get session after activity: %v", err)
+	}
+	if after.Exp != before.Exp {
+		t.Fatalf("short session was renewed: %d -> %d", before.Exp, after.Exp)
+	}
+}
+
+// TestConnectBudgetIsIndependent: more dials than the hello budget must all
+// get a CONN# record — $connect no longer spends the hello budget.
+func TestConnectBudgetIsIndependent(t *testing.T) {
+	s, _, r := newTestRouter(t)
+	ip := randIP()
+	for i := 0; i < relay.HelloMaxPerIP+5; i++ {
+		conn := "c-" + rid()
+		connect(t, r, conn, ip)
+		if _, err := s.GetConn(context.Background(), conn); err != nil {
+			t.Fatalf("dial %d was rejected by the hello budget: %v", i+1, err)
+		}
+	}
+}
+
+// TestResumeDialDoesNotConsumeHelloBudget: with the hello budget exhausted,
+// a resume dial + resume frame must still succeed (requirement 4.5).
+func TestResumeDialDoesNotConsumeHelloBudget(t *testing.T) {
+	_, m, r := newTestRouter(t)
+	fx := setupPair(t, m, r) // already spent one hello of this IP
+	for i := 0; i < relay.HelloMaxPerIP-1; i++ {
+		conn := "c-" + rid()
+		connect(t, r, conn, fx.ip)
+		sendFrame(t, r, conn, fx.ip, wire.Frame{
+			T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: rid() + rid(), TTLSec: 3600,
+		})
+		if _, ok := m.firstOfType(conn, wire.TypeHelloOK); !ok {
+			t.Fatalf("hello %d rejected early (err=%q)", i+1, m.lastErrCode(conn))
+		}
+	}
+	// The hello budget is now spent.
+	conn := "c-" + rid()
+	connect(t, r, conn, fx.ip)
+	sendFrame(t, r, conn, fx.ip, wire.Frame{
+		T: wire.TypeHello, V: wire.ProtocolVersion, PairHash: rid() + rid(), TTLSec: 3600,
+	})
+	if code := m.lastErrCode(conn); code != wire.CodeRateLimited {
+		t.Fatalf("hello after budget err = %q, want rate_limited", code)
+	}
+
+	// A resume dial + resume frame must still work.
+	doHandle(t, r, wsEvent("$disconnect", fx.agentConn, fx.ip, ""))
+	newConn := "c-" + rid()
+	connect(t, r, newConn, fx.ip)
+	sendFrame(t, r, newConn, fx.ip, wire.Frame{
+		T: wire.TypeResume, V: wire.ProtocolVersion, Sid: fx.sid, Ticket: fx.tkAgent,
+	})
+	if _, ok := m.firstOfType(newConn, wire.TypeResumed); !ok {
+		t.Fatalf("resume rejected after hello budget exhausted (err=%q)", m.lastErrCode(newConn))
 	}
 }

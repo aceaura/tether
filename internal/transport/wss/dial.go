@@ -30,24 +30,66 @@ type PairedInfo struct {
 	Ticket  string
 	PeerKey []byte // v2: the peer's Noise msg1 (client side only, nil for the agent); no longer an X25519 public key
 	Session *crypto.Session
+
+	// Long is the mode the relay echoed back in paired / resumed. It is
+	// authoritative: a relay that does not understand the optional `long`
+	// field echoes false and both ends must then behave as a temporary
+	// session (multi-session-desktop design §wire).
+	Long bool
 }
+
+// ErrRePairRequired marks a permanent relay rejection of a session
+// (session_not_found / bad_ticket). It always wraps transport.ErrClosed, so
+// every existing caller keeps its behaviour; a long-lived agent additionally
+// uses it to decide that a fresh pairing is the only way forward
+// (multi-session-desktop requirement 3.5).
+var ErrRePairRequired = errors.New("wss: re-pair required")
+
+// ErrPeerBye marks a session that ended because the other side said bye.
+// A long-lived agent must not re-pair on it (requirement 3.8).
+var ErrPeerBye = errors.New("wss: peer sent bye")
+
+// QuotaWindow is the relay's per-IP rate-limit window; a long-lived session
+// that is told rate_limited / unauthenticated waits at least this long before
+// retrying so it never hammers the quota (requirement 3.6).
+const QuotaWindow = 10 * time.Minute
+
+// longBackoffCap bounds the long-lived reconnect schedule. Without a cap a
+// flapping link retries in lockstep with the relay's 10-minute quota window;
+// with it every reconnect stays well inside one window and the jitter spreads
+// concurrent sessions of one IP apart (task 1.4).
+const longBackoffCap = 60 * time.Second
 
 // Options carries tunables; zero values select production defaults. Tests
 // inject short backoff and a fake clock to keep reconnection and
 // reassembly-timeout cases fast.
 type Options struct {
-	Backoff       func(attempt int) time.Duration // default: backoff (1s…30s ±20%)
+	Backoff       func(attempt int) time.Duration // default: backoff (1s…30s ±20%); Long picks longBackoff
 	Now           func() time.Time                // reassembler/dedupe clock
 	SweepInterval time.Duration                   // partial-message sweep period (default 1s)
 	PingInterval  time.Duration                   // default wire.PingInterval
 	PongTimeout   time.Duration                   // default wire.PongTimeout
 	DialTimeout   time.Duration                   // per-attempt resume dial timeout (default 10s)
 	Debug         bool                            // wire logging; also enabled by TETHER_DEBUG=1
+
+	// Long marks this connection as a long-lived session. hello carries it,
+	// paired / resumed echo it back and the echo is authoritative: a long
+	// connection never permanently closes on unauthenticated and waits out
+	// the relay quota window on rate_limited / unauthenticated.
+	Long bool
+
+	// QuotaCooldown is the minimum wait after a relay rate_limited /
+	// unauthenticated reply (default QuotaWindow). Long sessions only.
+	QuotaCooldown time.Duration
 }
 
 func (o Options) withDefaults() Options {
 	if o.Backoff == nil {
-		o.Backoff = backoff
+		if o.Long {
+			o.Backoff = longBackoff
+		} else {
+			o.Backoff = backoff
+		}
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -63,6 +105,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.DialTimeout <= 0 {
 		o.DialTimeout = 10 * time.Second
+	}
+	if o.QuotaCooldown <= 0 {
+		o.QuotaCooldown = QuotaWindow
 	}
 	if !o.Debug && os.Getenv("TETHER_DEBUG") == "1" {
 		o.Debug = true
@@ -229,9 +274,13 @@ func clientHandshake(ctx context.Context, ws *websocket.Conn, u, code string, op
 	if err != nil {
 		return fail(err)
 	}
+	// The relay echoes the mode that actually took effect; a relay that
+	// ignores `long` echoes false and this end must run as a temporary
+	// session (design §wire, "以回显为准").
+	opt.Long = f.Long
 	c := newConn(u, "client", sid, f.Ticket, sess, opt)
 	c.startEpoch(ws)
-	return c, PairedInfo{Sid: sid, Ticket: f.Ticket, PeerKey: msg1, Session: sess}, nil
+	return c, PairedInfo{Sid: sid, Ticket: f.Ticket, PeerKey: msg1, Session: sess, Long: f.Long}, nil
 }
 
 // agentHandshake drives the responder half of §4.5 on a dialed ws.
@@ -244,6 +293,7 @@ func agentHandshake(ctx context.Context, ws *websocket.Conn, u, code string, ttl
 		V:        wire.ProtocolVersion,
 		PairHash: crypto.PairHash(code),
 		TTLSec:   int64(ttl.Seconds()),
+		Long:     opt.Long,
 	}
 	if pairTTL > 0 {
 		hello.PTTLSec = int64(pairTTL.Seconds())
@@ -302,9 +352,12 @@ func agentHandshake(ctx context.Context, ws *websocket.Conn, u, code string, ttl
 	if err != nil {
 		return fail(err)
 	}
+	// Only a relay that echoed `long` in paired grants a long lease; when it
+	// stays silent this end must behave as a temporary session.
+	opt.Long = opt.Long && f.Long
 	c := newConn(u, "agent", sid, f.Ticket, sess, opt)
 	c.startEpoch(ws)
-	return c, PairedInfo{Sid: sid, Ticket: f.Ticket, Session: sess}, nil
+	return c, PairedInfo{Sid: sid, Ticket: f.Ticket, Session: sess, Long: f.Long}, nil
 }
 
 // noiseSession derives the tether session key from the completed handshake
@@ -439,5 +492,25 @@ func backoff(attempt int) time.Duration {
 		nominal = time.Second << attempt
 	}
 	jitter := 0.8 + 0.4*rand.Float64()
+	return time.Duration(float64(nominal) * jitter)
+}
+
+// longBackoff is the reconnect schedule of a long-lived session: 1s, 2s, 4s,
+// 8s, 16s, 32s then a hard cap of longBackoffCap, with a wider ±25% jitter.
+// The cap keeps a long session probing well inside the relay's 10-minute
+// per-IP quota window while the jitter breaks up the resonance of several
+// sessions reconnecting together (task 1.4, requirement 3.6).
+func longBackoff(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	nominal := longBackoffCap
+	if attempt < 6 {
+		nominal = time.Second << attempt
+		if nominal > longBackoffCap {
+			nominal = longBackoffCap
+		}
+	}
+	jitter := 0.75 + 0.5*rand.Float64()
 	return time.Duration(float64(nominal) * jitter)
 }

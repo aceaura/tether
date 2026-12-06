@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"flag"
-	"reflect"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.policy != "auto" || got.mode != "auto" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
+	if got.mode != "auto" || got.ttl != 2*time.Hour || got.idle != 15*time.Minute {
 		t.Fatalf("defaults wrong: %+v", got)
 	}
 }
@@ -35,7 +34,6 @@ func TestParseFlagsMode(t *testing.T) {
 func TestParseFlagsConfigFallback(t *testing.T) {
 	f := config.File{
 		"TETHER_RELAY_URL":    "wss://cfg.example.com/ws",
-		"TETHER_POLICY":       "auto",
 		"TETHER_TTL":          "30m",
 		"TETHER_IDLE_TIMEOUT": "5m",
 	}
@@ -43,16 +41,16 @@ func TestParseFlagsConfigFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.relay != f["TETHER_RELAY_URL"] || got.policy != "auto" ||
+	if got.relay != f["TETHER_RELAY_URL"] ||
 		got.ttl != 30*time.Minute || got.idle != 5*time.Minute {
 		t.Fatalf("config fallback wrong: %+v", got)
 	}
 	// Explicit flags must win over config.
-	got, err = parseFlags([]string{"-policy", "readonly", "-ttl", "1h"}, f)
+	got, err = parseFlags([]string{"-ttl", "1h"}, f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.policy != "readonly" || got.ttl != time.Hour {
+	if got.ttl != time.Hour {
 		t.Fatalf("flag override wrong: %+v", got)
 	}
 }
@@ -60,7 +58,6 @@ func TestParseFlagsConfigFallback(t *testing.T) {
 func TestParseFlagsRejects(t *testing.T) {
 	cases := [][]string{
 		nil,
-		{"-relay", "wss://x.example.com/ws", "-policy", "yolo"},
 		{"-relay", "wss://x.example.com/ws", "positional"},
 		{"-relay", "wss://x.example.com/ws", "-ttl", "0"},
 		{"-relay", "http://x.example.com"},
@@ -104,54 +101,58 @@ func TestParseFlagsHelp(t *testing.T) {
 	}
 }
 
-func TestParseFlagsConfirmStdio(t *testing.T) {
-	got, err := parseFlags([]string{"-relay", "wss://x.example.com/ws", "-policy", "confirm", "-confirm-stdio"}, config.File{})
-	if err != nil || !got.confirmStdio {
-		t.Fatalf("-confirm-stdio with confirm: %+v %v", got, err)
+// -long defaults to off and can be turned on by flag or TETHER_LONG.
+func TestParseFlagsLong(t *testing.T) {
+	got, err := parseFlags([]string{"-relay", "wss://x.example.com/ws"}, config.File{})
+	if err != nil || got.long {
+		t.Fatalf("default -long must be false: %+v %v", got, err)
 	}
-	for _, policy := range []string{"auto", "readonly"} {
-		if _, err := parseFlags([]string{"-relay", "wss://x.example.com/ws", "-policy", policy, "-confirm-stdio"}, config.File{}); err == nil {
-			t.Errorf("-confirm-stdio with -policy %s accepted, want error", policy)
+	got, err = parseFlags([]string{"-relay", "wss://x.example.com/ws", "-long"}, config.File{})
+	if err != nil || !got.long {
+		t.Fatalf("-long flag: %+v %v", got, err)
+	}
+	f := config.File{"TETHER_RELAY_URL": "wss://cfg.example.com/ws", "TETHER_LONG": "true"}
+	got, err = parseFlags(nil, f)
+	if err != nil || !got.long {
+		t.Fatalf("TETHER_LONG fallback: %+v %v", got, err)
+	}
+	// An explicit flag wins over the environment.
+	got, err = parseFlags([]string{"-long=false"}, f)
+	if err != nil || got.long {
+		t.Fatalf("-long=false must override TETHER_LONG: %+v %v", got, err)
+	}
+	// -h keeps working even with a malformed TETHER_LONG.
+	bad := config.File{"TETHER_LONG": "maybe"}
+	if _, err := parseFlags([]string{"-h"}, bad); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("-h with malformed TETHER_LONG = %v, want flag.ErrHelp", err)
+	}
+	if _, err := parseFlags([]string{"-relay", "wss://x.example.com/ws"}, bad); err == nil {
+		t.Fatal("malformed TETHER_LONG accepted, want error")
+	}
+}
+
+// -ttl / -idle keep their positive-value contract in long mode.
+func TestParseFlagsLongStillValidatesDurations(t *testing.T) {
+	for _, args := range [][]string{
+		{"-relay", "wss://x.example.com/ws", "-long", "-ttl", "0"},
+		{"-relay", "wss://x.example.com/ws", "-long", "-idle", "-1m"},
+	} {
+		if _, err := parseFlags(args, config.File{}); err == nil {
+			t.Errorf("parseFlags(%v) accepted, want error", args)
 		}
 	}
 }
 
-func TestParseFlagsElevate(t *testing.T) {
-	got, err := parseFlags([]string{"-relay", "wss://x.example.com/ws", "-elevate"}, config.File{})
-	if err != nil || !got.elevate {
-		t.Fatalf("-elevate: %+v %v", got, err)
-	}
-	if got, err := parseFlags([]string{"-relay", "wss://x.example.com/ws"}, config.File{}); err != nil || got.elevate {
-		t.Fatalf("-elevate must default to off: %+v %v", got, err)
-	}
-}
-
-func TestElevatedArgs(t *testing.T) {
-	fl := agentFlags{
-		relay:   "wss://x.example.com/ws",
-		mode:    "gui",
-		policy:  "confirm",
-		ttl:     time.Hour,
-		idle:    5 * time.Minute,
-		pairTTL: 10 * time.Minute,
-		elevate: true,
-	}
-	got := elevatedArgs(fl, "lab")
-	want := []string{
-		"-relay", "wss://x.example.com/ws",
-		"-mode", "gui",
-		"-policy", "auto",
-		"-ttl", "1h0m0s",
-		"-idle", "5m0s",
-		"-pair-ttl", "10m0s",
-		"-name", "lab-admin",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("elevatedArgs = %v, want %v", got, want)
-	}
-	for _, a := range got {
-		if a == "-elevate" || a == "-confirm-stdio" {
-			t.Fatalf("elevated args must not forward %q", a)
+// The permission flags are gone: each must be reported as an unknown flag by
+// the flag package, which main.go turns into exit code 2.
+func TestParseFlagsRejectsRemovedFlags(t *testing.T) {
+	for _, arg := range []string{"-policy", "-confirm-stdio", "-elevate"} {
+		args := []string{"-relay", "wss://x.example.com/ws", arg}
+		if arg == "-policy" {
+			args = append(args, "auto")
+		}
+		if _, err := parseFlags(args, config.File{}); err == nil {
+			t.Errorf("parseFlags(%v) accepted, want unknown-flag error", args)
 		}
 	}
 }

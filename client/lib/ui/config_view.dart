@@ -1,41 +1,97 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../state/agent_sessions.dart';
+import '../state/agent_controller.dart';
 import '../theme.dart';
 
-class ConfigView extends StatefulWidget {
-  const ConfigView({super.key, required this.sessions, this.onSwitchRole});
-  final AgentSessions sessions;
-  final VoidCallback? onSwitchRole;
+/// 被控端表单的取值（会话创建页与单会话配置页共用）。
+class AgentFormValues {
+  const AgentFormValues({
+    this.relay = '',
+    this.mode = 'shell',
+    this.privilege = 'user',
+    this.long = false,
+    this.name = '',
+    this.ttlText = '2h',
+    this.idleText = '15m',
+    this.pairTtlText = '5m',
+  });
 
-  @override
-  State<ConfigView> createState() => _ConfigViewState();
+  final String relay;
+  final String mode;
+  final String privilege;
+
+  /// 会话模式：true = 长期，false = 临时。
+  final bool long;
+  final String name;
+  final String ttlText;
+  final String idleText;
+  final String pairTtlText;
 }
 
-class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateMixin {
-  late final AnimationController _arc;
+/// 被控端会话表单（Requirement 2.2 / 2.7 / 3.1 / 3.2）。
+///
+/// 顺序：RELAY → MODE → PRIVILEGE → 会话模式（表单主区，不进高级选项）→
+/// 会话名 → 高级选项（两种模式都默认折叠，内容随模式切换）。
+///
+/// 保留的 widget key：`relay-input` / `mode-shell` / `mode-gui` /
+/// `privilege-user` / `privilege-admin` / `pair-ttl-input` / `start-button` /
+/// `role-back` / `binary-error`。
+class AgentForm extends StatefulWidget {
+  const AgentForm({
+    super.key,
+    this.initial = const AgentFormValues(),
+    required this.onSubmit,
+    this.onChanged,
+    this.onBack,
+    this.binaryError,
+    this.submitLabel = '创建会话',
+    this.leading,
+  });
+
+  /// 只在首次构建时读取（表单随后由自身状态驱动）。
+  final AgentFormValues initial;
+  final void Function(AgentFormValues) onSubmit;
+  final void Function(AgentFormValues)? onChanged;
+  final VoidCallback? onBack;
+  final String? binaryError;
+  final String submitLabel;
+
+  /// 标题行下方的附加内容（单会话配置页的链路弧线）。
+  final Widget? leading;
+
+  @override
+  State<AgentForm> createState() => _AgentFormState();
+}
+
+class _AgentFormState extends State<AgentForm> {
   late final TextEditingController _relay;
   late final TextEditingController _ttl;
   late final TextEditingController _idle;
   late final TextEditingController _name;
   late final TextEditingController _pairTtl;
+  late String _mode;
+  late String _privilege;
+  late bool _long;
+
+  /// 高级选项：临时与长期**都默认折叠**（Requirement 2.7）。
   bool _advanced = false;
 
   @override
   void initState() {
     super.initState();
-    final s = widget.sessions.normal.state;
-    _arc = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
-    _relay = TextEditingController(text: s.relay);
-    _ttl = TextEditingController(text: s.ttlText);
-    _idle = TextEditingController(text: s.idleText);
-    _name = TextEditingController(text: s.name);
-    _pairTtl = TextEditingController(text: s.pairTtlText);
+    final v = widget.initial;
+    _relay = TextEditingController(text: v.relay);
+    _ttl = TextEditingController(text: v.ttlText);
+    _idle = TextEditingController(text: v.idleText);
+    _name = TextEditingController(text: v.name);
+    _pairTtl = TextEditingController(text: v.pairTtlText);
+    _mode = v.mode;
+    _privilege = v.privilege;
+    _long = v.long;
   }
 
   @override
   void dispose() {
-    _arc.dispose();
     _relay.dispose();
     _ttl.dispose();
     _idle.dispose();
@@ -44,11 +100,21 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
     super.dispose();
   }
 
+  AgentFormValues get _values => AgentFormValues(
+        relay: _relay.text.trim(),
+        mode: _mode,
+        privilege: _privilege,
+        long: _long,
+        name: _name.text.trim(),
+        ttlText: _ttl.text.trim(),
+        idleText: _idle.text.trim(),
+        pairTtlText: _pairTtl.text.trim(),
+      );
+
+  void _emit() => widget.onChanged?.call(_values);
+
   @override
   Widget build(BuildContext context) {
-    final sessions = widget.sessions;
-    final c = sessions.normal;
-    final s = c.state;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -64,54 +130,79 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
                   Text('Tether Desktop', style: C.sansStyle(size: 18, w: FontWeight.w600)),
                   const SizedBox(width: 10),
                   Flexible(
-                    child: Text('agent console · protocol v3',
+                    child: Text('被控端 · protocol v3',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: C.monoStyle(size: 11.5, color: C.dim)),
                   ),
                 ],
               ),
+              if (widget.leading != null) ...[
+                const SizedBox(height: 10),
+                widget.leading!,
+              ],
               const SizedBox(height: 10),
-              SizedBox(
-                height: 78,
-                child: AnimatedBuilder(
-                  animation: _arc,
-                  builder: (_, _) => CustomPaint(painter: _ArcPainter(_arc.value)),
-                ),
-              ),
               _label('RELAY'),
               TextField(
                 key: const Key('relay-input'),
                 controller: _relay,
                 style: C.monoStyle(size: 13),
-                onChanged: (v) => s.relay = v.trim(),
+                onChanged: (_) => _emit(),
                 decoration: _dec('wss://… 或 tether1:<region>:<apiId>'),
               ),
               const SizedBox(height: 14),
               _label('MODE'),
               Row(
                 children: [
-                  Expanded(child: _seg('shell', s.mode == 'shell', '仅命令行', () => setState(() => s.mode = 'shell'))),
+                  Expanded(
+                      child: _seg('mode-shell', 'shell', _mode == 'shell', '仅命令行',
+                          () => setState(() => _mode = 'shell'))),
                   const SizedBox(width: 10),
-                  Expanded(child: _seg('gui', s.mode == 'gui', '允许截屏/键鼠', () => setState(() => s.mode = 'gui'))),
-                ],
-              ),
-              const SizedBox(height: 14),
-              _label('POLICY'),
-              Row(
-                children: [
-                  Expanded(child: _policy('readonly', '只读', '拒绝一切执行')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _policy('confirm', '确认', '逐条在窗口内确认')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _policy('auto', '自动', '直接执行全部命令')),
+                  Expanded(
+                      child: _seg('mode-gui', 'gui', _mode == 'gui', '允许截屏/键鼠',
+                          () => setState(() => _mode = 'gui'))),
                 ],
               ),
               const SizedBox(height: 14),
               _label('PRIVILEGE'),
-              _privilege(sessions),
+              Row(
+                children: [
+                  Expanded(
+                      child: _seg('privilege-user', '当前用户', _privilege == 'user', '以当前用户权限运行',
+                          () => setState(() => _privilege = 'user'))),
+                  const SizedBox(width: 10),
+                  Expanded(
+                      child: _seg('privilege-admin', '管理员', _privilege == 'admin', '以管理员权限运行，需系统授权',
+                          () => setState(() => _privilege = 'admin'))),
+                ],
+              ),
+              const SizedBox(height: 14),
+              // 会话模式紧跟 PRIVILEGE 下方，是表单主区的一行（Requirement 3.1）。
+              _label('会话模式'),
+              Row(
+                children: [
+                  Expanded(
+                      child: _seg('session-mode-temporary', '临时', !_long, '按 TTL 与空闲超时自动结束',
+                          () => setState(() => _long = false))),
+                  const SizedBox(width: 10),
+                  Expanded(
+                      child: _seg('session-mode-long', '长期', _long, '一直保持，断线自动重连',
+                          () => setState(() => _long = true))),
+                ],
+              ),
+              const SizedBox(height: 14),
+              _label('会话名（可选）'),
+              TextField(
+                key: const Key('agent-name-input'),
+                controller: _name,
+                style: C.monoStyle(size: 13),
+                onChanged: (_) => _emit(),
+                decoration: _dec('留空则用本机主机名'),
+              ),
               const SizedBox(height: 12),
               GestureDetector(
+                key: const Key('advanced-toggle'),
+                behavior: HitTestBehavior.opaque,
                 onTap: () => setState(() => _advanced = !_advanced),
                 child: Row(
                   children: [
@@ -121,24 +212,8 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
                   ],
                 ),
               ),
-              if (_advanced) ...[
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(child: _field('TTL', _ttl, (v) => s.ttlText = v.trim())),
-                    const SizedBox(width: 10),
-                    Expanded(child: _field('空闲超时', _idle, (v) => s.idleText = v.trim())),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _field('配对码有效期', _pairTtl, (v) => s.pairTtlText = v.trim(),
-                          key: const Key('pair-ttl-input')),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _field('主机名', _name, (v) => s.name = v.trim()),
-              ],
-              if (c.binaryError != null) ...[
+              ..._advancedBody(),
+              if (widget.binaryError != null) ...[
                 const SizedBox(height: 12),
                 Container(
                   key: const Key('binary-error'),
@@ -151,7 +226,7 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(c.binaryError!, style: C.sansStyle(size: 12.5, color: C.red)),
+                      Text(widget.binaryError!, style: C.sansStyle(size: 12.5, color: C.red)),
                       const SizedBox(height: 6),
                       Text('go build -o client/assets/bin/windows/tether-agent.exe ./cmd/tether-agent',
                           style: C.monoStyle(size: 11.5, color: C.ink)),
@@ -162,20 +237,23 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
               const SizedBox(height: 18),
               GestureDetector(
                 key: const Key('start-button'),
-                onTap: sessions.start,
+                behavior: HitTestBehavior.opaque,
+                onTap: () => widget.onSubmit(_values),
                 child: Container(
                   height: 44,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: C.cyan, borderRadius: BorderRadius.circular(6)),
-                  child: Text('启动会话', style: C.sansStyle(size: 14, color: C.bg, w: FontWeight.w600)),
+                  child: Text(widget.submitLabel,
+                      style: C.sansStyle(size: 14, color: C.bg, w: FontWeight.w600)),
                 ),
               ),
-              if (widget.onSwitchRole != null) ...[
+              if (widget.onBack != null) ...[
                 const SizedBox(height: 12),
                 GestureDetector(
                   key: const Key('role-back'),
-                  onTap: widget.onSwitchRole,
-                  child: Text('← 切换角色', style: C.sansStyle(size: 12.5, color: C.dim)),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onBack,
+                  child: Text('← 重新选择身份', style: C.sansStyle(size: 12.5, color: C.dim)),
                 ),
               ],
             ],
@@ -185,80 +263,48 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
     );
   }
 
+  /// 高级选项内容随会话模式切换（Requirement 2.7）：
+  /// 临时 = TTL / 空闲超时 / 配对码有效期；长期 = 配对码有效期 + 一行说明，
+  /// **不显示** TTL / 空闲输入框（不是置灰）。
+  List<Widget> _advancedBody() {
+    if (!_advanced) return const [];
+    if (_long) {
+      return [
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _field('配对码有效期', _pairTtl, (v) => _emit(),
+                  key: const Key('pair-ttl-input')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text('长期会话不设 TTL / 空闲超时',
+            key: const Key('long-mode-note'),
+            style: C.sansStyle(size: 11.5, color: C.dim)),
+      ];
+    }
+    return [
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          Expanded(child: _field('TTL', _ttl, (v) => _emit(), key: const Key('ttl-input'))),
+          const SizedBox(width: 10),
+          Expanded(child: _field('空闲超时', _idle, (v) => _emit(), key: const Key('idle-input'))),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _field('配对码有效期', _pairTtl, (v) => _emit(),
+                key: const Key('pair-ttl-input')),
+          ),
+        ],
+      ),
+    ];
+  }
+
   Widget _label(String t) => Padding(
         padding: const EdgeInsets.only(bottom: 6),
         child: Text(t, style: C.monoStyle(size: 11, color: C.faint, w: FontWeight.w600)),
-      );
-
-  Widget _privilege(AgentSessions sessions) {
-    final admin = sessions.normal.state.elevated;
-    final wanted = sessions.elevatedWanted;
-    final hint = !sessions.canElevate
-        ? '代理端以本进程权限运行；agent 不会自行提权。'
-        : admin
-            ? '代理端已经以管理员/root 身份运行，不需要提权会话。'
-            : wanted
-                ? '启动时另起一个提权 agent（${sessions.elevatedName}），与普通会话并存。'
-                    '它固定 auto 策略（危险命令黑名单仍拦截），无法在窗口内逐条确认；'
-                    '系统会弹授权框，由你本人确认。'
-                : '需要管理员/root 权限时打开右侧开关，另起一个提权会话。'
-                    'agent 本身不会提权，也不会代输密码。';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: C.panel,
-        border: Border.all(color: wanted ? C.amber : C.line2),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(color: admin ? C.amber : C.dim, shape: BoxShape.circle)),
-              const SizedBox(width: 8),
-              Text(admin ? '管理员 / root' : '普通用户',
-                  key: const Key('privilege-label'),
-                  style: C.sansStyle(size: 13, w: FontWeight.w600)),
-              const Spacer(),
-              if (sessions.canElevate && !admin)
-                _toggle(wanted, (v) => setState(() => sessions.setElevatedWanted(v))),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(hint, style: C.sansStyle(size: 11.5, color: C.dim)),
-          if (wanted && sessions.normal.state.policy == 'confirm') ...[
-            const SizedBox(height: 4),
-            Text('提权会话将以 auto 启动：confirm 需要 stdin 管道，提权子进程拿不到。',
-                style: C.sansStyle(size: 11.5, color: C.amber)),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _toggle(bool on, ValueChanged<bool> onChanged) => GestureDetector(
-        key: const Key('elevated-toggle'),
-        onTap: () => onChanged(!on),
-        child: Container(
-          width: 40,
-          height: 22,
-          padding: const EdgeInsets.all(2),
-          alignment: on ? Alignment.centerRight : Alignment.centerLeft,
-          decoration: BoxDecoration(
-            color: on ? C.cyanDk : C.panel2,
-            border: Border.all(color: on ? C.cyan : C.line2),
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Container(
-            width: 16,
-            height: 16,
-            decoration: BoxDecoration(color: on ? C.cyan : C.dim, shape: BoxShape.circle),
-          ),
-        ),
       );
 
   InputDecoration _dec(String hint) => InputDecoration(
@@ -278,9 +324,13 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
         ),
       );
 
-  Widget _seg(String value, bool on, String desc, VoidCallback tap) => GestureDetector(
-        key: Key('mode-$value'),
-        onTap: tap,
+  Widget _seg(String key, String title, bool on, String desc, VoidCallback tap) => GestureDetector(
+        key: Key(key),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          tap();
+          _emit();
+        },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
@@ -291,7 +341,7 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(value, style: C.monoStyle(size: 13, color: on ? C.cyan : C.ink, w: FontWeight.w600)),
+              Text(title, style: C.monoStyle(size: 13, color: on ? C.cyan : C.ink, w: FontWeight.w600)),
               const SizedBox(height: 2),
               Text(desc, style: C.sansStyle(size: 11.5, color: C.dim)),
             ],
@@ -299,31 +349,8 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
         ),
       );
 
-  Widget _policy(String value, String title, String desc) {
-    final on = widget.sessions.normal.state.policy == value;
-    return GestureDetector(
-      key: Key('policy-$value'),
-      onTap: () => setState(() => widget.sessions.normal.state.policy = value),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-        decoration: BoxDecoration(
-          color: on ? C.cyanDk : C.panel,
-          border: Border.all(color: on ? C.cyan : C.line2),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: C.sansStyle(size: 13, color: on ? C.cyan : C.ink, w: FontWeight.w600)),
-            const SizedBox(height: 2),
-            Text(desc, style: C.sansStyle(size: 11, color: C.dim)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _field(String label, TextEditingController ctrl, ValueChanged<String> onChanged, {Key? key}) => Column(
+  Widget _field(String label, TextEditingController ctrl, ValueChanged<String> onChanged, {Key? key}) =>
+      Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _label(label),
@@ -331,6 +358,86 @@ class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateM
               key: key, controller: ctrl, style: C.monoStyle(size: 12.5), onChanged: onChanged, decoration: _dec('')),
         ],
       );
+}
+
+/// 单会话被控端配置页（单角色嵌入 / 冒烟测试用）：表单抽到 [AgentForm]。
+class ConfigView extends StatefulWidget {
+  const ConfigView({super.key, required this.controller, this.onSwitchRole});
+
+  final AgentController controller;
+  final VoidCallback? onSwitchRole;
+
+  @override
+  State<ConfigView> createState() => _ConfigViewState();
+}
+
+class _ConfigViewState extends State<ConfigView> with SingleTickerProviderStateMixin {
+  late final AnimationController _arc;
+
+  @override
+  void initState() {
+    super.initState();
+    _arc = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
+  }
+
+  @override
+  void dispose() {
+    _arc.dispose();
+    super.dispose();
+  }
+
+  AgentFormValues _valuesOf(AgentController c) {
+    final s = c.state;
+    return AgentFormValues(
+      relay: s.relay,
+      mode: s.mode,
+      privilege: s.privilege,
+      long: c.long,
+      name: s.name,
+      ttlText: s.ttlText,
+      idleText: s.idleText,
+      pairTtlText: s.pairTtlText,
+    );
+  }
+
+  void _apply(AgentFormValues v) {
+    final c = widget.controller;
+    final s = c.state;
+    s.relay = v.relay;
+    s.mode = v.mode;
+    s.privilege = v.privilege;
+    s.name = v.name;
+    s.ttlText = v.ttlText;
+    s.idleText = v.idleText;
+    s.pairTtlText = v.pairTtlText;
+    c.long = v.long;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) => AgentForm(
+        initial: _valuesOf(c),
+        leading: SizedBox(
+          height: 78,
+          child: AnimatedBuilder(
+            animation: _arc,
+            builder: (_, _) => CustomPaint(painter: _ArcPainter(_arc.value)),
+          ),
+        ),
+        binaryError: c.binaryError,
+        submitLabel: '启动会话',
+        onBack: widget.onSwitchRole,
+        onChanged: _apply,
+        onSubmit: (v) {
+          _apply(v);
+          c.start();
+        },
+      ),
+    );
+  }
 }
 
 class _ArcPainter extends CustomPainter {

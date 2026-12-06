@@ -27,10 +27,13 @@ func runStatus(ctx context.Context, args []string) int {
 		return ec
 	}
 	var out struct {
-		State       string `json:"state"`
-		LastHBAgeMS int64  `json:"last_hb_age_ms"`
-		UptimeS     int64  `json:"uptime_sec"`
-		TTLLeftS    int64  `json:"ttl_left_sec"`
+		State         string `json:"state"`
+		Long          bool   `json:"long"`
+		Invalid       bool   `json:"invalid"`
+		InvalidReason string `json:"invalid_reason"`
+		LastHBAgeMS   int64  `json:"last_hb_age_ms"`
+		UptimeS       int64  `json:"uptime_sec"`
+		TTLLeftS      int64  `json:"ttl_left_sec"`
 	}
 	callCtx, cancel := context.WithTimeout(ctx, daemon.RPCTimeout)
 	defer cancel()
@@ -40,9 +43,12 @@ func runStatus(ctx context.Context, args []string) int {
 	}
 	age := time.Duration(out.LastHBAgeMS) * time.Millisecond
 	fmt.Printf("%s: %s\n", t, out.State)
+	fmt.Printf("  session mode: %s\n", sessionModeText(out.Long))
 	fmt.Printf("  last heartbeat: %s ago\n", age.Round(time.Second))
-	fmt.Printf("  uptime: %ds  ttl_left: %ds\n", out.UptimeS, out.TTLLeftS)
-	if out.State == "OFFLINE" {
+	fmt.Printf("  uptime: %ds  ttl_left: %s\n", out.UptimeS, ttlText(out.Long, out.TTLLeftS))
+	if out.Invalid {
+		fmt.Printf("  session invalid (%s) — the relay no longer holds this session; re-pair: tether-control connect <code>\n", out.InvalidReason)
+	} else if out.State == "OFFLINE" {
 		fmt.Println("  session offline — re-pair: tether-control connect <code>")
 	}
 	return ExitOK

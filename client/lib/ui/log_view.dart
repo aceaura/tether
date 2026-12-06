@@ -145,7 +145,10 @@ class _LogViewState extends State<LogView> {
 
   Widget _row(LogEvent e) {
     final purpose = e.purpose;
+    final detail = e.inputDetail;
     final thumb = e.thumbPath;
+    final cmdText = e.cmdText;
+    final body = e.body;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: Row(
@@ -169,6 +172,19 @@ class _LogViewState extends State<LogView> {
               children: [
                 SelectableText(e.msg,
                     style: C.monoStyle(size: 12.5, color: e.tag == LogTag.err ? C.red : C.ink)),
+                if (cmdText != null && cmdText.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 2),
+                    child: SelectableText('命令：$cmdText',
+                        key: const Key('log-result-cmd'), style: C.monoStyle(size: 12.5, color: C.dim)),
+                  ),
+                if (body != null && body.isNotEmpty) _body(body),
+                if (detail != null && detail.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 2),
+                    child: SelectableText('键鼠：$detail',
+                        key: const Key('log-input-detail'), style: C.sansStyle(size: 13, color: C.ink)),
+                  ),
                 if (purpose != null && purpose.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2, bottom: 2),
@@ -183,6 +199,22 @@ class _LogViewState extends State<LogView> {
       ),
     );
   }
+
+  /// result 的回复正文：原样多行显示，超过日志上限的部分已在解析时标成「+N 字符」。
+  Widget _body(String body) => Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 4),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: C.panel2,
+            border: Border.all(color: C.line),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: SelectableText(body,
+              key: const Key('log-result-body'), style: C.monoStyle(size: 12, color: C.ink)),
+        ),
+      );
 
   Widget _thumb(String path) => Padding(
         padding: const EdgeInsets.only(top: 4, bottom: 4),

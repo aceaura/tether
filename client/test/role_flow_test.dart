@@ -1,33 +1,175 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tether_desktop_gui/agent/models.dart';
 import 'package:tether_desktop_gui/state/controller_controller.dart';
+import 'package:tether_desktop_gui/state/session_manager.dart';
 import 'package:tether_desktop_gui/theme.dart';
 import 'package:tether_desktop_gui/ui/controller_config_view.dart';
 import 'package:tether_desktop_gui/ui/controller_run_view.dart';
-import 'package:tether_desktop_gui/ui/role_view.dart';
+import 'package:tether_desktop_gui/ui/session_create_view.dart';
+
+SessionManager _manager(Directory home) => SessionManager(
+      home: home.path,
+      resolveAgentBinary: () => 'fake/tether-agent',
+      resolveCliBinary: () => 'fake/tether-control',
+    );
+
+/// 表单区自带滚动（最小窗口 1180×720 下表单比视口高），点之前先滚进视口，
+/// 否则 tap 的落点会被滚动视口裁掉。
+Future<void> _tap(WidgetTester tester, String key) async {
+  final finder = find.byKey(Key(key));
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump();
+}
+
+Future<void> _type(WidgetTester tester, String key, String text) async {
+  final finder = find.byKey(Key(key));
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.enterText(finder, text);
+  await tester.pump();
+}
+
+void _dispose(SessionManager manager, Directory home) {
+  manager.dispose();
+  try {
+    home.deleteSync(recursive: true);
+  } on FileSystemException {
+    // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+  }
+}
 
 void main() {
-  testWidgets('role picker selects a role and reports it', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1100, 720));
-    ClientRole? picked;
+  testWidgets('create page picks a role and only then shows that form', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    final home = Directory.systemTemp.createTempSync('tether-create-test');
+    final manager = _manager(home);
+    addTearDown(() => _dispose(manager, home));
+
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(),
-      home: Scaffold(body: RoleView(onPick: (r) => picked = r)),
+      home: Scaffold(body: SessionCreateView(manager: manager, onCreated: (_) {})),
     ));
     await tester.pump();
 
     expect(find.byKey(const Key('role-agent')), findsOneWidget);
     expect(find.byKey(const Key('role-controller')), findsOneWidget);
-    expect(find.text('以代理端继续'), findsOneWidget);
+    // 默认不预选：两张卡都在，两个表单都不在。
+    expect(find.byKey(const Key('role-hint')), findsOneWidget);
+    expect(find.byKey(const Key('agent-form')), findsNothing);
+    expect(find.byKey(const Key('controller-form')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('role-controller')));
-    await tester.pump();
-    expect(find.text('以操控端继续'), findsOneWidget);
+    await _tap(tester, 'role-controller');
+    expect(find.byKey(const Key('controller-code-input')), findsOneWidget);
+    expect(find.byKey(const Key('controller-start')), findsOneWidget);
+    expect(find.byKey(const Key('agent-form')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('role-continue')));
+    // 「← 重新选择身份」回到未选中态。
+    await _tap(tester, 'role-back');
+    expect(find.byKey(const Key('role-hint')), findsOneWidget);
+  });
+
+  testWidgets('agent form keeps the session mode in the main area and swaps advanced options',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    final home = Directory.systemTemp.createTempSync('tether-create-test');
+    final manager = _manager(home);
+    addTearDown(() => _dispose(manager, home));
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      home: Scaffold(body: SessionCreateView(manager: manager, onCreated: (_) {})),
+    ));
     await tester.pump();
-    expect(picked, ClientRole.controller);
+    await _tap(tester, 'role-agent');
+
+    // 会话模式在表单主区（不进高级选项），默认临时。
+    expect(find.byKey(const Key('session-mode-temporary')), findsOneWidget);
+    expect(find.byKey(const Key('session-mode-long')), findsOneWidget);
+    // 高级选项两种模式都默认折叠。
+    expect(find.byKey(const Key('pair-ttl-input')), findsNothing);
+
+    await _tap(tester, 'advanced-toggle');
+    expect(find.byKey(const Key('ttl-input')), findsOneWidget);
+    expect(find.byKey(const Key('idle-input')), findsOneWidget);
+    expect(find.byKey(const Key('pair-ttl-input')), findsOneWidget);
+    expect(find.byKey(const Key('long-mode-note')), findsNothing);
+
+    // 切到长期：保持展开，内容即时替换，TTL / 空闲输入框不出现。
+    await _tap(tester, 'session-mode-long');
+    expect(find.byKey(const Key('ttl-input')), findsNothing);
+    expect(find.byKey(const Key('idle-input')), findsNothing);
+    expect(find.byKey(const Key('pair-ttl-input')), findsOneWidget);
+    expect(find.byKey(const Key('long-mode-note')), findsOneWidget);
+
+    // 折叠状态在模式切换后仍然保持折叠。
+    await _tap(tester, 'advanced-toggle');
+    expect(find.byKey(const Key('pair-ttl-input')), findsNothing);
+    await _tap(tester, 'session-mode-temporary');
+    expect(find.byKey(const Key('pair-ttl-input')), findsNothing);
+  });
+
+  testWidgets('controller advanced options follow the session mode', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    final home = Directory.systemTemp.createTempSync('tether-create-test');
+    final manager = _manager(home);
+    addTearDown(() => _dispose(manager, home));
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      home: Scaffold(body: SessionCreateView(manager: manager, onCreated: (_) {})),
+    ));
+    await tester.pump();
+    await _tap(tester, 'role-controller');
+
+    expect(find.byKey(const Key('controller-session-mode-temporary')), findsOneWidget);
+    expect(find.byKey(const Key('controller-session-mode-long')), findsOneWidget);
+    expect(find.byKey(const Key('controller-connect-timeout-input')), findsNothing);
+
+    await _tap(tester, 'controller-advanced-toggle');
+    expect(find.byKey(const Key('controller-connect-timeout-input')), findsOneWidget);
+    expect(find.byKey(const Key('controller-long-mode-note')), findsNothing);
+
+    await _tap(tester, 'controller-session-mode-long');
+    expect(find.byKey(const Key('controller-connect-timeout-input')), findsOneWidget);
+    expect(find.byKey(const Key('controller-long-mode-note')), findsOneWidget);
+  });
+
+  testWidgets('invalid input only raises the corner toast and creates nothing', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    final home = Directory.systemTemp.createTempSync('tether-create-test');
+    final manager = _manager(home);
+    addTearDown(() => _dispose(manager, home));
+    SessionEntry? created;
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      home: Scaffold(
+          body: SessionCreateView(manager: manager, onCreated: (e) => created = e)),
+    ));
+    await tester.pump();
+    await _tap(tester, 'role-agent');
+    await _tap(tester, 'start-button');
+
+    expect(find.byKey(const Key('toast-message')), findsOneWidget);
+    expect(created, isNull);
+    expect(manager.sessions, isEmpty);
+
+    // 失败后留在创建页，已填参数保留。
+    await _type(tester, 'relay-input', 'http://nope');
+    await _tap(tester, 'start-button');
+    expect(manager.sessions, isEmpty);
+    expect(find.byKey(const Key('toast-message')), findsOneWidget);
+    expect(find.byKey(const Key('relay-input')), findsOneWidget);
+
+    await _type(tester, 'relay-input', 'ws://127.0.0.1:8091');
+    await _tap(tester, 'start-button');
+    expect(created, isNotNull);
+    expect(manager.sessions.length, 1);
   });
 
   testWidgets('controller config and run views build', (tester) async {
@@ -49,7 +191,6 @@ void main() {
     c.state.host = 'workstation';
     c.state.os = 'windows';
     c.state.arch = 'amd64';
-    c.state.policy = 'confirm';
     c.state.mode = 'gui';
     c.state.shell = 'powershell';
     c.state.ttlLeftSec = 3600;

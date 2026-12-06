@@ -31,12 +31,15 @@ func TestFormatResultThreeSections(t *testing.T) {
 
 func TestFormatSessionsStableColumns(t *testing.T) {
 	ss := []daemon.SessionInfo{
-		{Name: "prod", SID: "aaaa1111bbbb2222", OS: "linux", Arch: "amd64", Policy: "auto", State: "ONLINE", TTLLeftS: 3600, QueueDepth: 0},
-		{Name: "win", SID: "cccc3333dddd4444", OS: "windows", Arch: "amd64", Policy: "confirm", State: "STALE", TTLLeftS: 120, QueueDepth: 2},
+		{Name: "prod", SID: "aaaa1111bbbb2222", OS: "linux", Arch: "amd64", State: "ONLINE", TTLLeftS: 3600, QueueDepth: 0},
+		{Name: "win", SID: "cccc3333dddd4444", OS: "windows", Arch: "amd64", State: "STALE", TTLLeftS: 120, QueueDepth: 2},
 	}
 	out := FormatSessions(ss)
 	if !strings.Contains(out, "NAME") || !strings.Contains(out, "QUEUE") {
 		t.Fatalf("missing header columns:\n%s", out)
+	}
+	if strings.Contains(out, "POLICY") {
+		t.Fatalf("ls table must not carry a POLICY column:\n%s", out)
 	}
 	for _, n := range []string{"prod", "win"} {
 		if !strings.Contains(out, n) {
@@ -55,8 +58,8 @@ func TestFormatSessionsStableColumns(t *testing.T) {
 
 func TestFormatSessionsHeldBy(t *testing.T) {
 	ss := []daemon.SessionInfo{
-		{Name: "prod", SID: "aaaa1111bbbb2222", OS: "linux", Arch: "amd64", Policy: "auto", State: "ONLINE", TTLLeftS: 3600},
-		{Name: "win", SID: "cccc3333dddd4444", OS: "windows", Arch: "amd64", Policy: "auto", State: "ONLINE", TTLLeftS: 3600,
+		{Name: "prod", SID: "aaaa1111bbbb2222", OS: "linux", Arch: "amd64", State: "ONLINE", TTLLeftS: 3600},
+		{Name: "win", SID: "cccc3333dddd4444", OS: "windows", Arch: "amd64", State: "ONLINE", TTLLeftS: 3600,
 			HeldBy: "harness-A", HoldExpiresAt: "2026-01-01T00:00:00Z"},
 	}
 	out := FormatSessions(ss)

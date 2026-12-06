@@ -12,7 +12,7 @@ import (
 	"github.com/aceaura/tether/internal/shell"
 )
 
-// handleCommand runs the fixed 9-step chain (design §10.2). An empty-ID
+// handleCommand runs the fixed 8-step chain (design §10.2). An empty-ID
 // Result means the message was dropped (duplicate or failed verification)
 // and must not be sent.
 func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result {
@@ -48,11 +48,7 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 			return a.reject(c, err.Error())
 		}
 	}
-	// 6. policy.
-	if d := a.pol.Check(ctx, c); !d.Allow {
-		return a.reject(c, d.Reason)
-	}
-	// 7. execute.
+	// 6. execute.
 	timeout := c.Timeout
 	if timeout <= 0 {
 		timeout = proto.DefaultCmdTimeout
@@ -71,7 +67,7 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 	if err != nil {
 		return a.reject(c, err.Error())
 	}
-	// 8. truncate head+tail, spill full output to disk.
+	// 7. truncate head+tail, spill full output to disk.
 	stdout, stderr, truncated := proto.Truncate(outcome.Stdout, outcome.Stderr)
 	res := proto.Result{
 		ID:         c.ID,
@@ -91,7 +87,7 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 			a.audit.Logf("ERROR full output spill: %v", werr)
 		}
 	}
-	// 9. sign, audit, release.
+	// 8. sign, audit, release.
 	proto.SignResult(a.secret, &res)
 	a.audit.Logf("EXEC id=%s exit=%d dur=%dms truncated=%v timed_out=%v",
 		res.ID, res.ExitCode, res.DurationMs, res.Truncated, res.TimedOut)

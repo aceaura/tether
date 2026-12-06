@@ -13,7 +13,6 @@ import (
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/hid"
 	"github.com/aceaura/tether/internal/inputspec"
-	"github.com/aceaura/tether/internal/policy"
 	"github.com/aceaura/tether/internal/proto"
 	"github.com/aceaura/tether/internal/screencap"
 	"github.com/aceaura/tether/internal/thumb"
@@ -62,14 +61,7 @@ func (a *Agent) handleInput(ctx context.Context, c proto.Input) proto.InputResul
 	if err := inputspec.Validate(c.Events, vr); err != nil {
 		return a.rejectInput(c.ID, err.Error())
 	}
-	summary := inputspec.AuditSummary(c.Events)
-	if a.pol.Mode() == policy.ModeConfirm {
-		summary = inputspec.Summary(c.Events)
-	}
 	purpose := proto.ClampPurpose(c.Purpose)
-	if d := a.pol.CheckOp(ctx, policy.Op{Kind: "input", Summary: summary}); !d.Allow {
-		return a.rejectInput(c.ID, d.Reason)
-	}
 
 	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(opTimeout(c.Timeout))*time.Second)
@@ -142,9 +134,6 @@ func (a *Agent) handleScreen(ctx context.Context, c proto.Screen) proto.ScreenRe
 			idx = append(idx, fmt.Sprintf("%d(%dx%d)", m.Index, m.W, m.H))
 		}
 		return a.rejectScreen(c.ID, fmt.Sprintf("unknown_monitor: available %s", strings.Join(idx, ", ")))
-	}
-	if d := a.pol.CheckOp(ctx, policy.Op{Kind: "screen", Summary: fmt.Sprintf("screen monitor %d level %d", c.Monitor, c.Level)}); !d.Allow {
-		return a.rejectScreen(c.ID, d.Reason)
 	}
 
 	start := time.Now()

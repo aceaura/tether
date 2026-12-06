@@ -24,12 +24,17 @@ type PairItem struct {
 	TTLSec    int64  `dynamodbav:"ttl_sec"`
 	Attempts  int    `dynamodbav:"attempts"`
 	Exp       int64  `dynamodbav:"exp"`
+	// Long carries the agent's hello.long request from hello to pair; the
+	// session record created at pair time then gets a renewable lease
+	// instead of the fixed ttl+grace expiry.
+	Long bool `dynamodbav:"long"`
 }
 
 // CreatePair conditionally writes the pairing slot (attribute_not_exists(pk)).
 // A collision returns ErrPairExists; the existing slot is never overwritten.
-// pairTTLSec is the agent-requested validity; 0 keeps PairCodeTTL.
-func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string, ttlSec, pairTTLSec int64) error {
+// pairTTLSec is the agent-requested validity; 0 keeps PairCodeTTL. long is the
+// agent-requested session mode (hello.long).
+func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string, ttlSec, pairTTLSec int64, long bool) error {
 	ttl := PairCodeTTL
 	if pairTTLSec > 0 {
 		ttl = time.Duration(pairTTLSec) * time.Second
@@ -42,6 +47,7 @@ func (s *Store) CreatePair(ctx context.Context, pairHash, agentConn, sid string,
 		TTLSec:    ttlSec,
 		Attempts:  0,
 		Exp:       s.now().Add(ttl).Unix(),
+		Long:      long,
 	})
 	if err != nil {
 		return fmt.Errorf("store: marshal pair: %w", err)

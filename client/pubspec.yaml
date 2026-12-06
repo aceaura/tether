@@ -65,6 +65,7 @@ flutter:
 
   assets:
     - assets/tray/
+    - assets/skill/
     - assets/bin/windows/
     - assets/bin/macos/
     - assets/bin/linux/

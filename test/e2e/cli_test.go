@@ -83,9 +83,10 @@ func TestCLIChain(t *testing.T) {
 }
 
 // TestCLIOps covers the input/screen CLI contract end to end: local syntax
-// errors never touch the daemon, readonly agents reject input with exit 7,
-// and headless agents report screen unsupported (exit 7). On Windows the
-// headless env vars are inert, so the screen leg does a real capture instead.
+// errors never touch the daemon, a gui-mode agent injects input (exit 0),
+// a shell-mode agent reports input unsupported (exit 7), and headless agents
+// report screen unsupported (exit 7). On Windows the headless env vars are
+// inert, so the screen leg does a real capture instead.
 func TestCLIOps(t *testing.T) {
 	home := t.TempDir()
 	t.Cleanup(func() { _, _ = runCLI(t, home, "daemon-stop") })
@@ -102,14 +103,15 @@ func TestCLIOps(t *testing.T) {
 	}
 
 	addr := startRelay(t)
-	roCode := startAgentOpts(t, addr, "readonly", nil)
-	mustCLI(t, home, 0, "connect", roCode, "--name", "ro", "--relay", "ws://"+addr)
-	out := mustCLI(t, home, 7, "input", "--target", "ro", "--", "key:a")
-	if !strings.Contains(out, "policy_readonly") && !strings.Contains(out, "unsupported") {
-		t.Fatalf("readonly input rejection output: %s", out)
+	// A gui-mode agent runs the ops chain: input must be injected (exit 0).
+	guiCode := startAgentOpts(t, addr, []string{"TETHER_MODE=gui"})
+	mustCLI(t, home, 0, "connect", guiCode, "--name", "gui", "--relay", "ws://"+addr)
+	out := mustCLI(t, home, 0, "input", "--target", "gui", "--", "key:a")
+	if strings.Contains(out, "REJECTED") {
+		t.Fatalf("gui input must not be rejected: %s", out)
 	}
 
-	hdCode := startAgentOpts(t, addr, "auto", []string{"DISPLAY=", "WAYLAND_DISPLAY="})
+	hdCode := startAgentOpts(t, addr, []string{"DISPLAY=", "WAYLAND_DISPLAY="})
 	mustCLI(t, home, 0, "connect", hdCode, "--name", "hd", "--relay", "ws://"+addr)
 	if runtime.GOOS == "windows" {
 		path := filepath.Join(home, "shot.png")
@@ -132,13 +134,13 @@ func TestCLIOps(t *testing.T) {
 
 	// Explicit shell mode is deterministic on every platform: connect
 	// reports mode, input/screen precheck-reject with shell_mode, exec works.
-	shCode := startAgentOpts(t, addr, "auto", []string{"TETHER_MODE=shell"})
+	shCode := startAgentOpts(t, addr, []string{"TETHER_MODE=shell"})
 	out = mustCLI(t, home, 0, "connect", shCode, "--name", "sh", "--relay", "ws://"+addr)
 	if !strings.Contains(out, "mode: shell") {
 		t.Fatalf("connect must report shell mode: %s", out)
 	}
 	out = mustCLI(t, home, 7, "input", "--target", "sh", "--", "key:a")
-	if !strings.Contains(out, "shell_mode") {
+	if !strings.Contains(out, "shell_mode") && !strings.Contains(out, "unsupported") {
 		t.Fatalf("shell input rejection: %s", out)
 	}
 	out = mustCLI(t, home, 7, "screen", "--target", "sh")

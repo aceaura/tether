@@ -21,12 +21,14 @@ type SessionInfo struct {
 	SID              string `json:"sid"`
 	OS               string `json:"os"`
 	Arch             string `json:"arch"`
-	Policy           string `json:"policy"`
 	Mode             string `json:"mode,omitempty"` // gui | shell
+	Long             bool   `json:"long"`           // long-lived session: no TTL / idle expiry (requirement 3.7, 5.2)
 	State            string `json:"state"`          // ONLINE | STALE | OFFLINE
+	Invalid          bool   `json:"invalid"`        // relay no longer holds the session record; re-pair required (requirement 5.3)
+	InvalidReason    string `json:"invalid_reason,omitempty"`
 	ShellDefault     string `json:"shell_default"`
 	ShellRecommended string `json:"shell_recommended"`
-	TTLLeftS         int64  `json:"ttl_left_sec"`
+	TTLLeftS         int64  `json:"ttl_left_sec"` // -1 for a long-lived session (no expiry)
 	QueueDepth       int    `json:"queue_depth"`
 	CreatedAt        int64  `json:"created_at"`
 	HeldBy           string `json:"held_by,omitempty"`         // exclusive-hold owner (design §9.7)
@@ -34,6 +36,9 @@ type SessionInfo struct {
 }
 
 // Pool holds all active sessions for this user, keyed by unique local alias.
+// Sessions are never dropped implicitly: a session whose relay record is gone
+// stays in the pool flagged Invalid (requirement 5.3) until an explicit
+// disconnect / release removes it.
 type Pool struct {
 	mu       sync.Mutex
 	sessions map[string]*Session

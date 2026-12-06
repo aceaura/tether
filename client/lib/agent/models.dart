@@ -2,7 +2,13 @@ enum LogTag { relay, pair, caps, cmd, result, screen, input, warn, err, agent }
 
 class LogEvent {
   LogEvent(this.ts, this.tag, this.msg,
-      {this.bytesOut = 0, this.bytesIn = 0, this.purpose, this.thumbPath});
+      {this.bytesOut = 0,
+      this.bytesIn = 0,
+      this.purpose,
+      this.thumbPath,
+      this.inputDetail,
+      this.cmdText,
+      this.body});
   final DateTime ts;
   final LogTag tag;
   final String msg;
@@ -11,6 +17,15 @@ class LogEvent {
 
   /// 这次键鼠操控要做什么（人类可读），不是指令本身。
   final String? purpose;
+
+  /// 这次键鼠具体按了什么键、鼠标点在哪里（由审计汇总行渲染而来）。
+  final String? inputDetail;
+
+  /// 这条 result 回答的是哪条命令（按 id 从前面的 cmd 行配对而来）。
+  final String? cmdText;
+
+  /// result 的回复正文（stdout/stderr），已按日志上限截断。
+  final String? body;
 
   /// 截屏缩略图的绝对路径；为空表示这次截屏没有留下图。
   final String? thumbPath;
@@ -36,11 +51,10 @@ class RetrySignal extends Signal {
 }
 
 class StartSignal extends Signal {
-  StartSignal({required this.ttl, required this.agentVersion, required this.mode, required this.policy});
+  StartSignal({required this.ttl, required this.agentVersion, required this.mode});
   final Duration ttl;
   final String agentVersion;
   final String mode;
-  final String policy;
 }
 
 class ModeSignal extends Signal {
@@ -57,7 +71,6 @@ class ControllerStartSignal extends Signal {
   ControllerStartSignal({
     required this.name,
     required this.host,
-    required this.policy,
     required this.mode,
     required this.os,
     required this.arch,
@@ -65,33 +78,29 @@ class ControllerStartSignal extends Signal {
   });
   final String name;
   final String host;
-  final String policy;
   final String mode;
   final String os;
   final String arch;
   final String shell;
 }
 
-class ConfirmSignal extends Signal {
-  ConfirmSignal(this.client, this.cmd);
-  final String client;
-  final String cmd;
+/// relay 限流 / 认证窗口：这条会话先退避到窗口之后再试，不无限快速重试
+/// （Requirement 1.8）。
+class CooldownSignal extends Signal {
+  CooldownSignal(this.reason, this.wait);
+  final String reason;
+  final Duration wait;
 }
 
 class ByeSignal extends Signal {}
-
-class ConfirmRequest {
-  ConfirmRequest(this.client, this.cmd, this.deadline);
-  final String client;
-  final String cmd;
-  final DateTime deadline;
-}
 
 class SessionState {
   SessionStatus status = SessionStatus.config;
   String relay = '';
   String mode = 'shell';
-  String policy = 'confirm';
+
+  /// 这次会话要用哪个身份启动：user（当前用户）或 admin（管理员）。
+  String privilege = 'user';
   String ttlText = '2h';
   String idleText = '15m';
   String pairTtlText = '5m';
@@ -112,6 +121,11 @@ class SessionState {
   String errorText = '';
   bool relayPreset = false;
 
+  /// relay 限流退避：冷却到什么时候、为什么；null 表示当前没有冷却
+  /// （Requirement 1.8 的冷却提示）。
+  DateTime? cooldownUntil;
+  String cooldownReason = '';
+
   /// 这次会话的进程是否以管理员/root 身份运行。
   bool elevated = false;
 }
@@ -130,7 +144,6 @@ class ControllerState {
   String host = '';
   String os = '';
   String arch = '';
-  String policy = '';
   String mode = '';
   String shell = '';
   String remoteState = '';
@@ -138,4 +151,9 @@ class ControllerState {
   String errorText = '';
   bool relayPreset = false;
   DateTime? connectedAt;
+
+  /// relay 限流退避：冷却到什么时候、为什么；null 表示当前没有冷却
+  /// （Requirement 1.8 的冷却提示）。
+  DateTime? cooldownUntil;
+  String cooldownReason = '';
 }

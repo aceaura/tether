@@ -76,7 +76,6 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | `agent.DefaultTTL` | `2 * time.Hour` | agent 存活上限 |
 | `agent.DefaultIdleTimeout` | `15 * time.Minute` | 空闲自动退出 |
 | `agent.HeartbeatInterval` | `60 * time.Second` | 状态心跳间隔（与 ping 保活是两件事） |
-| `agent.ConfirmTimeout` | `60 * time.Second` | `confirm` 模式等待按键上限 |
 | `agent.KillGraceTimeout` | `3 * time.Second` | SIGTERM 到 SIGKILL 的宽限 |
 | `daemon.ResultWaitBuffer` | `45 * time.Second` | 等结果时在命令超时之上追加的余量 |
 | `daemon.StaleAfter` | `3 * time.Minute` | 心跳超过此龄判为 `STALE` |
@@ -99,6 +98,15 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | `daemon.NameMaxLen` | `24` | target 别名最大长度 |
 | `daemon.HandleLen` | `8` | `sid` 短句柄长度（备用寻址） |
 
+> **已被 `multi-session-desktop` 取代（会话时长与 relay 租约）**：上表中 `agent.DefaultTTL`、
+> `agent.DefaultIdleTimeout` 描述的是**临时会话模式**（`-ttl` + `-idle` 双时长），该语义**保持不变**；
+> 新增**长期会话模式**（`-long` / `TETHER_LONG`）——长期模式下 `-ttl` / `-idle` 不生效，agent 不因
+> TTL 或空闲超时退出，持续心跳并断线自动 resume，直到任一方主动断开（见 `.kiro/specs/multi-session-desktop/`
+> 需求 3.2 / 3.3 / 3.4）。`relay.SessionGrace` 描述的「固定 `exp = now + ttl + grace`（原 2h10m 到期）」
+> 仅适用于 hello 未携带 `long` 的临时会话；长期会话改为按活动续期的**长期租约** `exp = now + LeaseSec`，
+> 剩余低于 `LeaseSec/2` 时续期，双方 detached 超 `DetachedGrace`（默认 30m）后回收，任一方 `bye` 立即回收
+> （见该 spec 需求 4.2 / 4.3 / 4.4）。表格条目与编号保留为历史记录，不重排、不删除。
+
 > API Gateway 侧的不可变限制（非本项目可调）：消息负载 128 KB、单帧 32 KB（超限以关闭码
 > 1009 断连）、空闲连接超时 10 分钟、单连接最长 2 小时。来源见
 > [WebSocket API 配额](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html)
@@ -115,9 +123,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | 源文件 | 复用内容 | 改动程度 |
 |---|---|---|
 | `internal/proto/proto.go` | `NewID` `Sign` `checkSig` `SignCommand` `VerifyCommand` `SignResult` `VerifyResult` `SignHeartbeat` `VerifyHeartbeat` `capString` `Truncate` | 原样移植，仅改包路径 |
-| `internal/proto/proto.go` | `shellMetachars` `deniedSubstrings` `readOnlyPatterns` `curlAllowedShort` `curlAllowedLong` `checkCurlFlags` `CheckReadOnly` | 原样移植，`deniedSubstrings` 加 tether 自身密钥名 |
+| `internal/proto/proto.go` | `shellMetachars` `deniedSubstrings` `curlAllowedShort` `curlAllowedLong` `checkCurlFlags` | 原样移植，`deniedSubstrings` 加 tether 自身密钥名；策略判定入口已随本次改造删除 |
 | `internal/proto/proto.go` | `Command` `Result` `Heartbeat` 结构与 `*Payload` 函数 | 加字段，签名 payload 随之变更（见 `design.md §5.2`） |
-| `internal/proto/proto_test.go` | 6 个测试全部移植 | `TestReadOnlyAllowlist` 的 43 条用例原样保留 |
+| `internal/proto/proto_test.go` | 6 个测试全部移植 | 策略判定相关用例已随本次改造删除 |
 | `cmd/qcs-agent/main.go` | `scrubbedEnv` `auditf` `displayResult` `sendHeartbeat` `runHeartbeatLoop` 的结构 | 泛化后重组到新模块 |
 | `cmd/qcs-agent/main.go` | "先删后执行"的 at-most-once 注释与语义 | 语义保留，机制换成 `MsgID` 去重 |
 | `internal/client/client.go` | `Exec` 的结果格式化（`[REJECTED]`/`[stderr]`/`[exit_code=N]` 三段）、`waitResult` 的 `ID` 关联逻辑、`Status` 的 ONLINE/STALE/OFFLINE 判定与 `ResultWaitBuffer` | 结果格式化移到 CLI，关联逻辑移到 `tetherd` |
@@ -142,6 +150,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 3. THE agent↔relay 与 client↔relay 传输 SHALL 使用 WSS over TLS 443。
 4. IF 连接中断，THEN THE 两端 SHALL 按指数退避重连并凭票据恢复到**同一会话**，退避序列
    SHALL 为 `1s, 2s, 4s, 8s, 16s, 30s, 30s…`（每次叠加 ±20% 抖动），直至 agent TTL 到期。
+   > **已被 `multi-session-desktop` 取代（会话模式）**：上句的「直至 agent TTL 到期」只适用于**临时会话**；
+   > **长期会话**不因 TTL 或空闲超时退出，断线后自动 resume（指数退避 + 抖动）直到任一方主动断开，
+   > 遇到 relay 限流 / 鉴权窗口错误时退避重试且不得退出进程（见新 spec 需求 3.4 / 3.6）。
 5. THE agent SHALL NOT 依赖远端主机上存在任何 AWS CLI、AWS SDK 或 AWS 配置文件。
 
 ### 需求 2：跨平台与临时安装
@@ -158,6 +169,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 4. WHEN 会话结束、TTL 到期或收到中断信号（SIGINT/SIGTERM/Ctrl+C），THE agent SHALL 在
    5 秒内退出，并删除 `~/.tether/sessions/` 下的全部运行态文件；审计日志
    `~/.tether/audit.log` SHALL 保留。
+   > **已被 `multi-session-desktop` 取代（会话模式）**：上条的「TTL 到期即退出」只适用于**临时会话**；
+   > **长期会话**不因 TTL / 空闲到期退出，仅在任一方主动断开（bye / 用户停止 / 进程被终止）时退出并清理
+   > **该会话自己的**会话目录（多会话下不得影响其他会话，见新 spec 需求 3.4 / 3.8 / 6.1）。
 5. THE 安装方式 SHALL 为：Unix `curl -fsSL <url>/install-agent.sh | sh`，Windows
    `iwr <url>/install-agent.ps1 | iex`。
 6. THE 安装脚本 SHALL 支持免交互安装：`TETHER_RELAY_URL` 预置时不提示输入。
@@ -205,6 +219,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    `resume{sid, ticket}` 恢复到同一会话；relay SHALL 把该会话 `OUTBOX` 中暂存的分片按
    原序补投。该过程对 harness 透明——`tether exec` SHALL NOT 因一次重连而失败。
 5. THE 会话总时长 SHALL 不受单连接 2 小时上限约束，由 agent 的 TTL（需求 9.1）决定。
+   > **已被 `multi-session-desktop` 取代（会话模式与 relay 租约）**：临时会话仍由 agent TTL（需求 9.1）决定；
+   > **长期会话**不设时长上限，relay 侧对应改为**按活动续期的长期租约**而非固定 `ttl + grace` 到期
+   > （见新 spec 需求 3.4 / 4.2 / 4.3 / 4.4）。
 6. THE 实现 SHALL NOT 依赖 API Gateway 的消息顺序保证；重组以 `Seq` 落位，消息配对以
    `MsgID` 为准。
 7. THE 加密 nonce 计数器 SHALL 跨重连单调递增、SHALL NOT 在 `resume` 时重置。
@@ -216,9 +233,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 **用户故事**：作为 harness，我希望知道远端有哪些 shell 和工具，由我为每条命令选择 shell。
 
 #### 验收标准
-1. WHEN agent 完成握手，THE agent SHALL 在 2 秒内上报能力清单，字段见 `design.md §6.1`，
+1. WHEN agent 完成握手，THE agent SHALL 在 2 秒内上报能力清单，字段见 `design.md §5.1`，
    至少包含 `os` `arch` `os_version` `user` `hostname` `elevated` `shells` `tools`
-   `codepage`(Windows) `cwd` `home_dir` `policy` `ttl_left_sec`。
+   `codepage`(Windows) `cwd` `home_dir` `ttl_left_sec`。
 2. THE client SHALL 提供 `tether info [--target N] [--json] [--shells]` 返回最近一次
    能力清单；`--shells` SHALL 只打印 shell 表与方言提示（供 harness 省 token 用）。
 3. WHEN client 发起 `exec` 并指定 `shell`，THE agent SHALL 用该 shell 执行；IF 该 shell
@@ -273,13 +290,13 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 **用户故事**：作为用户，我希望命令稳定执行、不卡在交互提示、不被分页器挂住、中文不乱码。
 
 #### 验收标准
-1. THE agent SHALL 按 `design.md §7.1` 的 argv 表以非交互方式调用各 shell。PowerShell
+1. THE agent SHALL 按 `design.md §6.2` 的 argv 表以非交互方式调用各 shell。PowerShell
    SHALL 使用 `-EncodedCommand`（UTF-16LE base64）而非 `-Command`，以消除引号转义问题。
-2. THE agent SHALL 把被执行命令的 stdin 接到空设备，并注入 `design.md §7.2` 的环境变量
+2. THE agent SHALL 把被执行命令的 stdin 接到空设备，并注入 `design.md §6.3` 的环境变量
    （至少 `TERM=dumb` `PAGER=cat` `GIT_PAGER=cat` `GIT_TERMINAL_PROMPT=0` `NO_COLOR=1`
    `DEBIAN_FRONTEND=noninteractive`）。
 3. WHEN 在 Windows 上执行，THE agent SHALL 把输出从本机代码页（`936` `950` `932` `949`
-   `437` `850` `1252` 等，映射表见 `design.md §7.4`）归一化为 UTF-8；对 PowerShell
+   `437` `850` `1252` 等，映射表见 `design.md §6.5`）归一化为 UTF-8；对 PowerShell
    SHALL 前置强制 UTF-8 输出编码。未知代码页 SHALL 先试 UTF-8 合法性，否则按 latin1 保形。
 4. THE agent SHALL 从输出中去除 ANSI CSI 与 OSC 转义序列，并把 `\r\n` 与孤立 `\r`
    归一化为 `\n`。
@@ -316,29 +333,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    | `4` | target 有歧义，需显式 `--target` |
    | `5` | 守护进程无法启动或不可达 |
    | `6` | 配置错误（relay URL 缺失或非法） |
-   | `7` | 命令被策略拒绝（`rejected`） |
+   | `7` | 命令被 agent 拒绝（`rejected`；原因含 busy、未知 shell、非法 cwd、input_blocked、screen_unavailable 等） |
    | `8` | 会话离线 / 票据失效，需重新配对 |
    | `9` | 会话忙且 `--no-wait`，或排队已满，或（v1）靶机被其他 client `hold` 锁定（`held`） |
-
-### 需求 7：执行策略分级
-
-**用户故事**：作为远端持有者，我希望能选择放行范围，避免 AI 执行危险操作。
-
-#### 验收标准
-1. THE agent SHALL 支持三种模式：`readonly`（只读白名单）、`confirm`（每条命令在远端
-   终端按键确认）、`auto`（自动执行）。
-2. WHERE 模式为 `readonly`，THE agent SHALL 复用 `proto.CheckReadOnly` 拒绝非白名单、
-   含 shell 元字符、或引用敏感文件的命令。
-3. WHERE 模式为 `auto`，THE agent SHALL 仍然用 `proto.CheckDangerous` 拒绝危险黑名单
-   命令（清单见 `design.md §8.3`）。
-4. THE 默认模式 SHALL 为 `auto`（2026-12-04 用户裁决：开启即一路绿灯，危险黑名单兜底；`confirm` 仍可选）。`confirm` 模式下 agent SHALL 在远端终端打印完整命令
-   并等待 `y`/`n`；`agent.ConfirmTimeout` 内无输入 SHALL 按拒绝处理。
-5. WHEN 一条命令被拒绝，THE agent SHALL 在结果中返回 `rejected` 原因与 `exit_code=-1`，
-   client/skill SHALL NOT 尝试绕过或改写命令重试。
-6. THE 模式 SHALL 由 agent 启动参数 `-policy` 决定；client、skill 与线路协议 SHALL NOT
-   提供任何提升模式的途径。
-7. WHERE 远端终端不可用（无 tty，例如 agent 被重定向运行），THE `confirm` 模式 SHALL
-   在启动时报错退出，SHALL NOT 静默降级为 `auto`。
 
 ### 需求 8：授权、加密与审计
 
@@ -370,8 +367,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    `TETHER_SECRET` `TETHER_SECRET_FILE` `TETHER_PAIR_CODE` `TETHER_RELAY_URL`）。
 6. THE agent SHALL 把每条命令、退出码、拒绝原因、配对与重连事件写入
    `~/.tether/audit.log`（权限 `0600`），并在远端终端实时显示收发交互。
-7. THE agent SHALL 以当前用户权限运行，SHALL NOT 保存或代输 sudo/管理员密码；需要提权时
-   由远端持有者以提权身份启动 agent。
+7. THE agent SHALL 以启动它的进程身份运行，SHALL NOT 保存或代输 sudo/管理员密码，SHALL NOT
+   另起第二个 agent；需要提权时由远端持有者以管理员/root 身份启动 agent（始终单会话，
+   会话名不加后缀）。
 8. WHERE 中转为公网开放端点（`$connect` 不挂 IAM 授权，URL 本身不是秘密），THE relay
    SHALL 在应用层强制鉴权：连接后 `relay.ConnAuthWindow` 内未提交有效 `pair`/`resume`
    的连接，其后续 `data` 帧 SHALL 被拒（`err{code:"unauthenticated"}`）；失败尝试
@@ -379,6 +377,10 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 9. THE relay 侧持久化 SHALL 只存路由与鉴权元数据（`sid`、连接 id、`pair_hash`、票据
    哈希、公钥、时间戳）与**密文**分片，SHALL NOT 存命令明文、结果明文或会话密钥；
    所有条目 SHALL 带 DynamoDB TTL 属性 `exp`。
+   > **已被 `multi-session-desktop` 取代（relay 长期租约）**：`exp` 属性仍在，但**长期会话**（hello 带
+   > `long=true`）不再使用固定 `exp = now + ttl + grace`，改为 `exp = now + LeaseSec` 并在任一角色有活动
+   > （data / ping / resume）时续期；未携带 `long` 的临时会话完全保持现有行为。续期对 DynamoDB 的 `exp`
+   > 更新须节流（每会话最短间隔 ≥ `LeaseSec/4`），且 resume 重连不消耗 hello 配额（见新 spec 需求 4.1–4.7）。
 10. THE relay 的 CloudWatch 日志 SHALL NOT 记录帧 `Body`，只记录 `sid` `mid` `seq`
     `size` `route` `result`。
 11. THE 会话票据 SHALL 只能用于重新绑定连接，SHALL NOT 用于重建加密会话——票据泄露的
@@ -388,9 +390,18 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 
 **用户故事**：作为用户，我希望会话有明确时效，并能查询远端是否在线。
 
+> **已被 `multi-session-desktop` 取代（会话模式）**：本需求描述的「会话有明确时效」是**临时会话模式**
+> （`-ttl` 默认 2h + `-idle` 默认 15m）的语义，**临时模式行为保持不变**；新 spec 引入**长期会话模式**
+> （`-long` / `TETHER_LONG`）——长期模式下 `-ttl` / `-idle` 不生效，agent 不因 TTL 或空闲超时退出，
+> 持续心跳（60s）与链路保活（ping 4m），断线自动 resume，直到任一方主动断开；会话模式 SHALL 暴露在
+> agent `START` 审计行、caps、`tether-control ls --json` 与桌面端会话行（见新 spec 需求 3.1–3.7、3.9）。
+> 本需求的条目与编号保留为历史记录，不重排、不删除。
+
 #### 验收标准
 1. THE agent SHALL 有默认 TTL `agent.DefaultTTL` 和空闲超时 `agent.DefaultIdleTimeout`，
    二者均可由启动参数覆盖，到期自动退出并在终端说明原因。
+   > **已被 `multi-session-desktop` 取代**：仅适用于**临时会话**；长期会话下 `-ttl` / `-idle` 不生效
+   > （仍在启动参数里校验为正数，但不会导致退出，见新 spec 需求 3.2 / 3.4）。
 2. THE agent SHALL 每 `agent.HeartbeatInterval` 发送一次状态心跳（含 `uptime_sec`
    `host` `identity` `ttl_left_sec`）。此心跳与 `wire.PingInterval` 的保活 ping 是两件
    独立的事，SHALL NOT 合并。
@@ -401,6 +412,9 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    再执行；重连补投的重复帧 SHALL 被 `MsgID` 去重表挡掉。
 5. WHEN agent 因 TTL/空闲退出，THE agent SHALL 发 `bye{reason}` 帧让 client 立即得知，
    而非让 client 等到超时。
+   > **已被 `multi-session-desktop` 取代**：仅适用于**临时会话**；长期会话不因 TTL / 空闲退出，只在主动
+   > 断开时发 `bye`；且远端 agent 为临时模式而控制端选长期时，会话结束应标记为「远端到期」而非「本端断开」
+   > （见新 spec 需求 3.4 / 3.8 / 3.9）。
 
 ### 需求 10：Harness 接入与 skill
 
@@ -458,7 +472,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    列出全部候选，SHALL NOT 自行挑选一个执行。
 9. THE 系统 SHALL NOT 提供任何"全局默认 target"的持久化设置——那会让一个 harness 悄悄
    继承另一个 harness 选定的机器。按 harness 进程设置 `TETHER_TARGET` 是唯一的默认途径。
-10. THE `tether ls` SHALL 列出 `name` `sid` `os/arch` `policy` `state` `ttl_left`
+10. THE `tether ls` SHALL 列出 `name` `sid` `os/arch` `state` `ttl_left`
     `queue_depth`，并支持 `--json`。
 
 ### 需求 11B：多 harness 协同
@@ -476,7 +490,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
    `tether exec --no-wait` SHALL 在会话忙时立即以 `busy` 失败而不排队。
 4. THE 每条命令 SHALL 携带发起方标识 `client`，取值依次来自 `TETHER_CLIENT` 环境变量、
    调用方父进程名、`"unknown"`。
-5. THE agent SHALL 把 `client` 写入审计日志与终端实时显示，格式见 `design.md §8.4`，
+5. THE agent SHALL 把 `client` 写入审计日志与终端实时显示，格式见 `design.md §7`，
    使远端持有者能分辨是哪个 harness 发起的操作。
 6. THE agent 侧的单并发检查（需求 5.7）SHALL 保留为纵深防御；守护进程的串行化正常工作时
    agent SHALL NOT 观察到并发命令。
@@ -547,4 +561,5 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 - harness 之间的排他锁（一个 harness 独占某 target 做多步操作）——排 v1，MVP 只有 FIFO。
 - agent 自更新、自动重装、开机自启。
 - 把 relay 做成多租户托管服务（计费、账号体系）。
-- 提权执行：agent 永不代输 sudo 密码，需要 root 就由持有者以 root 启动 agent。
+- 提权执行：agent 永不代输 sudo 密码、也永不另起第二个 agent；需要 root 就由持有者以 root 身份
+  启动 agent（单会话）。

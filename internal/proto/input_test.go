@@ -103,7 +103,7 @@ func TestInputResultSignVerify(t *testing.T) {
 	for _, f := range []func(*InputResult){
 		func(r *InputResult) { r.Injected = 4 },
 		func(r *InputResult) { r.ExitCode = 1 },
-		func(r *InputResult) { r.Rejected = "policy_readonly" },
+		func(r *InputResult) { r.Rejected = "input_blocked" },
 		func(r *InputResult) { r.DurationMs = 13 },
 	} {
 		bad := r

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -14,6 +15,11 @@ import (
 
 // SessionItem is the session record (design.md §8.2 row 2). Sid and TTLSec
 // are inputs only; the stored attributes are exactly the §8.2 shape.
+//
+// Long marks a long-lived session (hello.long): its Exp is a renewable lease
+// (now+LeaseSec, renewed on activity) instead of the fixed now+ttl+grace.
+// Records written before this field existed decode as Long=false, i.e. they
+// keep the short-lived semantics byte for byte.
 type SessionItem struct {
 	PK           string `dynamodbav:"pk"`
 	SK           string `dynamodbav:"sk"`
@@ -24,6 +30,7 @@ type SessionItem struct {
 	State        string `dynamodbav:"state"`
 	Created      int64  `dynamodbav:"created"`
 	Exp          int64  `dynamodbav:"exp"`
+	Long         bool   `dynamodbav:"long"`
 
 	Sid    string `dynamodbav:"-"`
 	TTLSec int64  `dynamodbav:"-"`
@@ -93,16 +100,71 @@ func roleAttrs(role string) (connAttr, tkAttr, detached string, err error) {
 	}
 }
 
+// LeaseExpiry is the expiry a long-lived session is renewed to right now
+// (now + LeaseSec). Callers pass it to RenewSession so the lease length has a
+// single source of truth inside the store.
+func (s *Store) LeaseExpiry() int64 {
+	return s.now().Add(time.Duration(s.leaseSec()) * time.Second).Unix()
+}
+
+// RenewSession extends a long-lived session's lease to exp.
+//
+// The throttling lives in the ConditionExpression: the write only lands when
+// the stored exp has already dropped below exp-LeaseSec/2, i.e. when less
+// than half the lease is left (requirement 4.2). Because the stored exp only
+// ever moves forward by this call, consecutive activity can therefore not
+// write more often than once per LeaseSec/2 — comfortably above the
+// LeaseSec/4 floor of requirement 4.6 — and a session that is already freshly
+// leased costs a single failed conditional check instead of a write.
+//
+// A ConditionalCheckFailedException (fresh lease, or session already gone) is
+// NOT an error: renewal is best effort and the caller must never fail a
+// data/ping/resume because of it.
+func (s *Store) RenewSession(ctx context.Context, sid string, exp int64) error {
+	threshold := exp - s.leaseSec()/2
+	_, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: SessPK(sid)},
+			"sk": &types.AttributeValueMemberS{Value: skMeta},
+		},
+		UpdateExpression:    aws.String("SET #exp = :exp"),
+		ConditionExpression: aws.String("attribute_exists(pk) AND #exp < :threshold"),
+		ExpressionAttributeNames: map[string]string{
+			"#exp": "exp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":exp":       &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", exp)},
+			":threshold": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", threshold)},
+		},
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		// Fresh enough already (or the record is gone): nothing to write.
+		s.logf(map[string]any{"sid": sid, "action": "renew", "result": "throttled"})
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: renew session: %w", err)
+	}
+	s.logf(map[string]any{"sid": sid, "action": "renew", "result": "ok"})
+	return nil
+}
+
 // RebindConn swaps the connection id and ticket hash for one role on resume.
 // The update is conditioned on the OLD ticket hash matching, so a replayed
 // ticket cannot rebind twice. oldTicketHash is an extra parameter beyond the
 // §8.3 sketch precisely to enforce that condition atomically.
+//
+// A long-lived session is also re-leased here: a resume is activity, and a
+// session whose exp was pressed down by MarkDetached must come back to a full
+// lease. Short-lived sessions are left byte-for-byte unchanged.
 func (s *Store) RebindConn(ctx context.Context, sid, role, connID, oldTicketHash, newTicketHash string) error {
 	connAttr, tkAttr, detached, err := roleAttrs(role)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	out, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(s.table),
 		Key: map[string]types.AttributeValue{
 			"pk": &types.AttributeValueMemberS{Value: SessPK(sid)},
@@ -119,6 +181,7 @@ func (s *Store) RebindConn(ctx context.Context, sid, role, connID, oldTicketHash
 			":new":  &types.AttributeValueMemberS{Value: newTicketHash},
 			":old":  &types.AttributeValueMemberS{Value: oldTicketHash},
 		},
+		ReturnValues: types.ReturnValueAllNew,
 	})
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
@@ -130,6 +193,14 @@ func (s *Store) RebindConn(ctx context.Context, sid, role, connID, oldTicketHash
 	}
 	if err != nil {
 		return fmt.Errorf("store: rebind conn: %w", err)
+	}
+	// The rebind itself already committed; a decode hiccup must not turn a
+	// successful resume into an error, so renewal is best effort.
+	var si SessionItem
+	if uerr := attributevalue.UnmarshalMap(out.Attributes, &si); uerr == nil && si.Long {
+		if rerr := s.RenewSession(ctx, sid, s.LeaseExpiry()); rerr != nil {
+			s.logf(map[string]any{"sid": sid, "role": role, "action": "renew_on_resume", "result": "error"})
+		}
 	}
 	// Best effort: if this role was the detached one, the session is whole
 	// again. Conditional so the other role's detached flag is never cleared.
@@ -157,12 +228,18 @@ func (s *Store) RebindConn(ctx context.Context, sid, role, connID, oldTicketHash
 
 // MarkDetached clears the role's connection and flags the session state on
 // $disconnect. A missing session is not an error (it may already be closed).
+//
+// For a long-lived session whose BOTH ends are now detached the record's exp
+// is pressed down to now+DetachedGrace (requirement 4.3): an abandoned long
+// session is reclaimed in 30m instead of lingering for a full lease. A
+// session with one end still attached keeps its lease so the detached side
+// can resume, and short-lived sessions are left byte-for-byte unchanged.
 func (s *Store) MarkDetached(ctx context.Context, sid, role string) error {
 	connAttr, _, detached, err := roleAttrs(role)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	out, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(s.table),
 		Key: map[string]types.AttributeValue{
 			"pk": &types.AttributeValueMemberS{Value: SessPK(sid)},
@@ -178,6 +255,7 @@ func (s *Store) MarkDetached(ctx context.Context, sid, role string) error {
 			":empty":    &types.AttributeValueMemberS{Value: ""},
 			":detached": &types.AttributeValueMemberS{Value: detached},
 		},
+		ReturnValues: types.ReturnValueAllNew,
 	})
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
@@ -186,6 +264,42 @@ func (s *Store) MarkDetached(ctx context.Context, sid, role string) error {
 	if err != nil {
 		return fmt.Errorf("store: mark detached: %w", err)
 	}
+	// The detach itself already committed; pressing exp is a best-effort
+	// follow-up and must never turn a clean $disconnect into an error.
+	var si SessionItem
+	if uerr := attributevalue.UnmarshalMap(out.Attributes, &si); uerr != nil || !si.Long {
+		return nil
+	}
+	other := si.ClientConn
+	if role == RoleClient {
+		other = si.AgentConn
+	}
+	if other != "" {
+		return nil // the peer is still attached: keep the lease for its resume
+	}
+	exp := s.now().Add(s.detachedGrace()).Unix()
+	_, err = s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: SessPK(sid)},
+			"sk": &types.AttributeValueMemberS{Value: skMeta},
+		},
+		UpdateExpression:    aws.String("SET #exp = :exp"),
+		ConditionExpression: aws.String("attribute_exists(pk) AND #exp > :exp"),
+		ExpressionAttributeNames: map[string]string{
+			"#exp": "exp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":exp": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", exp)},
+		},
+	})
+	if errors.As(err, &ccf) {
+		return nil // already shorter than the grace window (or gone)
+	}
+	if err != nil {
+		return fmt.Errorf("store: press detached exp: %w", err)
+	}
+	s.logf(map[string]any{"sid": sid, "role": role, "action": "detached_expiry", "result": "ok"})
 	return nil
 }
 

@@ -3,12 +3,12 @@ package main
 import (
 	"flag"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/aceaura/tether/internal/config"
 	"github.com/aceaura/tether/internal/crypto"
 	"github.com/aceaura/tether/internal/guimode"
-	"github.com/aceaura/tether/internal/policy"
 )
 
 // Pair-code validity bounds. The lower bound keeps the agent's code rotation
@@ -20,31 +20,27 @@ const (
 )
 
 type agentFlags struct {
-	relay        string
-	policy       string
-	mode         string
-	ttl          time.Duration
-	idle         time.Duration
-	pairTTL      time.Duration
-	name         string
-	version      bool
-	confirmStdio bool
-	elevate      bool
+	relay   string
+	mode    string
+	ttl     time.Duration
+	idle    time.Duration
+	pairTTL time.Duration
+	name    string
+	long    bool
+	version bool
 }
 
 func parseFlags(args []string, f config.File) (agentFlags, error) {
 	fs := flag.NewFlagSet("tether-agent", flag.ContinueOnError)
 	var out agentFlags
 	fs.StringVar(&out.relay, "relay", f.Get("TETHER_RELAY_URL"), "relay endpoint: wss:// URL or tether1:<region>:<apiId> (env TETHER_RELAY_URL)")
-	fs.StringVar(&out.policy, "policy", f.GetOr("auto", "TETHER_POLICY"), "execution policy: readonly | confirm | auto (env TETHER_POLICY)")
 	fs.StringVar(&out.mode, "mode", f.GetOr("auto", "TETHER_MODE"), "session mode: auto | gui | shell, auto detects a graphical session (env TETHER_MODE)")
-	fs.DurationVar(&out.ttl, "ttl", durationOr(f.GetOr("2h", "TETHER_TTL"), 2*time.Hour), "agent lifetime (env TETHER_TTL)")
-	fs.DurationVar(&out.idle, "idle", durationOr(f.GetOr("15m", "TETHER_IDLE_TIMEOUT"), 15*time.Minute), "exit after this much inactivity (env TETHER_IDLE_TIMEOUT)")
+	fs.DurationVar(&out.ttl, "ttl", durationOr(f.GetOr("2h", "TETHER_TTL"), 2*time.Hour), "agent lifetime (env TETHER_TTL); ignored with -long")
+	fs.DurationVar(&out.idle, "idle", durationOr(f.GetOr("15m", "TETHER_IDLE_TIMEOUT"), 15*time.Minute), "exit after this much inactivity (env TETHER_IDLE_TIMEOUT); ignored with -long")
 	fs.DurationVar(&out.pairTTL, "pair-ttl", durationOr(f.GetOr(crypto.PairCodeTTL.String(), "TETHER_PAIR_TTL"), crypto.PairCodeTTL), "pair code validity, 1m..30m; relays that predate this flag keep their own 5m default (env TETHER_PAIR_TTL)")
 	fs.StringVar(&out.name, "name", f.Get("TETHER_NAME"), "display label for this host, default: hostname (env TETHER_NAME)")
+	fs.BoolVar(&out.long, "long", false, "long-lived session: no -ttl / -idle limit, auto resume and re-pair until one side disconnects (env TETHER_LONG)")
 	fs.BoolVar(&out.version, "v", false, "print version and exit")
-	fs.BoolVar(&out.confirmStdio, "confirm-stdio", false, "confirm prompts on stdout and keys from stdin (GUI hosts); requires -policy confirm")
-	fs.BoolVar(&out.elevate, "elevate", false, "also start a second agent as administrator/root (<name>-admin, policy auto); the OS authorization prompt must be confirmed by the holder")
 	if err := fs.Parse(args); err != nil {
 		return out, err
 	}
@@ -54,21 +50,30 @@ func parseFlags(args []string, f config.File) (agentFlags, error) {
 	if out.version {
 		return out, nil
 	}
+	// TETHER_LONG is resolved after fs.Parse so -h / -v keep exiting 0 even
+	// when the environment holds a malformed value.
+	explicit := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { explicit[fl.Name] = true })
+	if !explicit["long"] {
+		if s := f.Get("TETHER_LONG"); s != "" {
+			b, err := strconv.ParseBool(s)
+			if err != nil {
+				return out, fmt.Errorf("invalid TETHER_LONG %q (want true or false)", s)
+			}
+			out.long = b
+		}
+	}
 	if out.relay == "" {
 		return out, fmt.Errorf("-relay is required (or set TETHER_RELAY_URL)")
 	}
 	if _, err := config.ParseRelayURL(out.relay); err != nil {
 		return out, err
 	}
-	if _, err := policy.ParseMode(out.policy); err != nil {
-		return out, err
-	}
-	if out.confirmStdio && out.policy != "confirm" {
-		return out, fmt.Errorf("-confirm-stdio requires -policy confirm")
-	}
 	if out.mode != "auto" && !guimode.Valid(out.mode) {
 		return out, fmt.Errorf("invalid -mode %q (want auto, gui or shell)", out.mode)
 	}
+	// -ttl / -idle keep their positive-value contract even in long mode,
+	// where they simply do not take effect (task 1.3).
 	if out.ttl <= 0 || out.idle <= 0 {
 		return out, fmt.Errorf("-ttl and -idle must be positive")
 	}

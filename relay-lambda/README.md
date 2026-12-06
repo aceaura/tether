@@ -27,7 +27,29 @@ aws apigateway update-account --patch-operations \
   op=replace,path=/cloudwatchRoleArn,value=<role-arn>
 ```
 
-## 一键销毁
+## 模板参数
+
+| 参数 | 默认 | 环境变量 | 说明 |
+|---|---|---|---|
+| `SessionTTLSec` | 7200 | `SESSION_TTL_SEC` | **仅临时会话**：`exp = now + ttl + grace` |
+| `LeaseSec` | 7200 | `LEASE_SEC` | 长期会话（`hello.long`）租约长度，按活动续期 |
+| `DetachedGraceSec` | 1800 | `DETACHED_GRACE_SEC` | 长期会话两端都 detached 后的保留时间 |
+| `ConnectMaxPerIP` | 60 | `CONNECT_MAX_PER_IP` | 每 IP 每 10 分钟的 `$connect` 拨号预算（独立于 hello 预算） |
+| `LogLevel` | info | `LOG_LEVEL` | `debug` / `info` |
+
+## 会话模式：临时 / 长期
+
+- **临时**（hello 不带 `long`，默认）：行为不变，`exp = now + SESSION_TTL_SEC + 10m`，
+  到期后 resume 即 `session_not_found`。
+- **长期**（hello 带 `long: true`）：会话记录 `exp = now + LEASE_SEC`，并在 data / ping /
+  resume 有活动时续期。续期是**条件写**（`exp < now + LEASE_SEC/2` 才落盘），因此每会话
+  最短写间隔为 `LEASE_SEC/2`（≥ 需求要求的 `LEASE_SEC/4`）；两端都 detached 时 `exp`
+  被压到 `now + DETACHED_GRACE_SEC`；任一方 `bye` 立即回收会话与 OUTBOX（不变）。
+  `paired` / `resumed` 帧回显 `long`，两端以回显为准。
+- `$connect` 使用独立的 `CONNECT` 限流维度（默认 60 / 10 分钟），长期会话的 resume 重拨
+  不再消耗 hello 预算（hello 仍是 20 / 10 分钟）。
+
+
 
 ```sh
 cd relay-lambda && sam delete
@@ -72,5 +94,5 @@ DDB_ENDPOINT=http://localhost:8000 go test ./... -count=1
 | 单帧 32 KB | 密文按 16 KiB 分片，每片独立成 WebSocket 消息 |
 | 消息负载 128 KB | 分片后永不触发 |
 | 空闲 10 分钟断连 | 应用层 ping 每 4 分钟 |
-| 单连接 2 小时 | 票据 resume 续会话，OUTBOX 补投 |
+| 单连接 2 小时 | 票据 resume 续会话，OUTBOX 补投；长期会话另有按活动续期的租约 |
 | DynamoDB TTL 最终一致 | 鉴权窗口显式查 CONN# 状态，不依赖 TTL |

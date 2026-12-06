@@ -86,7 +86,7 @@ func handleDefault(ctx context.Context, r *Router, c Caller, ev events.APIGatewa
 	case wire.TypePair:
 		return onPair(ctx, r, c, f)
 	case wire.TypeResume:
-		return onResume(ctx, r.Store, c, f)
+		return onResume(ctx, r, c, f)
 	case wire.TypeHS:
 		return onHS(ctx, r, c, f)
 	case wire.TypeData:
@@ -96,7 +96,7 @@ func handleDefault(ctx context.Context, r *Router, c Caller, ev events.APIGatewa
 		// forward to the peer exactly like data (design §3.2).
 		return onData(ctx, r.Store, c, f)
 	case wire.TypePing:
-		return onPing(ctx, c)
+		return onPing(ctx, r.Store, c)
 	case wire.TypeBye:
 		return onBye(ctx, r.Store, c, f)
 	default:
@@ -133,6 +133,8 @@ func allowedInState(state string, t wire.Type) bool {
 // onHello registers the pairing slot for the agent and replies hello_ok.
 // Since v2 the sid is generated here (the Noise prologue binds it) and
 // returned in hello_ok so the agent can derive its PSK before the match.
+// hello.long is carried through the slot to onPair, where the session record
+// (and therefore the lease) is created.
 func onHello(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error {
 	if f.V != wire.ProtocolVersion {
 		return errf(wire.CodeBadVersion, "unsupported protocol version")
@@ -155,7 +157,7 @@ func onHello(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error 
 		}
 		pairTTL = req
 	}
-	err = s.CreatePair(ctx, f.PairHash, c.ConnID, sid, f.TTLSec, int64(pairTTL.Seconds()))
+	err = s.CreatePair(ctx, f.PairHash, c.ConnID, sid, f.TTLSec, int64(pairTTL.Seconds()), f.Long)
 	if errors.Is(err, relay.ErrPairExists) {
 		return errf(wire.CodePairCollision, "pair_hash already registered; rotate the code and retry")
 	}
@@ -172,6 +174,11 @@ func onHello(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error 
 // onPair matches the client against the slot, creates the session with two
 // fresh tickets (only hashes are stored), deletes the slot and delivers
 // paired to both ends.
+//
+// A slot created from a hello with long=true gets a renewable lease
+// (exp = now + LeaseSec, renewed on activity) and BOTH paired frames echo
+// long=true; a short-lived slot keeps exp = now + ttl + grace untouched and
+// echoes nothing (requirement 4.2 / 4.4).
 func onPair(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 	if f.V != wire.ProtocolVersion {
 		return errf(wire.CodeBadVersion, "unsupported protocol version")
@@ -202,6 +209,9 @@ func onPair(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 		return err
 	}
 	exp := time.Now().Unix() + r.SessionTTLSec + int64(relay.SessionGrace.Seconds())
+	if pi.Long {
+		exp = time.Now().Unix() + r.leaseSec()
+	}
 	si := relay.SessionItem{
 		Sid:          sid,
 		AgentConn:    pi.AgentConn,
@@ -211,6 +221,7 @@ func onPair(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 		State:        relay.StateActive,
 		TTLSec:       r.SessionTTLSec,
 		Exp:          exp,
+		Long:         pi.Long,
 	}
 	if err := s.CreateSession(ctx, si); err != nil {
 		return err
@@ -222,13 +233,14 @@ func onPair(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 	// paired to each side carries that side's own ticket; since v2 only the
 	// client's paired carries pek = the stashed Noise msg1 (§4.5). The relay
 	// never sees private keys, the pair code or any session key material.
+	// long is echoed to BOTH ends: it is the effective mode, not the request.
 	if err := postIgnoreGone(ctx, c.Poster, pi.AgentConn, wire.Frame{
-		T: wire.TypePaired, Sid: sid, Ticket: tkAgent, Role: relay.RoleAgent,
+		T: wire.TypePaired, Sid: sid, Ticket: tkAgent, Role: relay.RoleAgent, Long: pi.Long,
 	}); err != nil {
 		return err
 	}
 	if err := postIgnoreGone(ctx, c.Poster, c.ConnID, wire.Frame{
-		T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: pi.HSMsg1, Role: relay.RoleClient,
+		T: wire.TypePaired, Sid: sid, Ticket: tkClient, PeerKey: pi.HSMsg1, Role: relay.RoleClient, Long: pi.Long,
 	}); err != nil {
 		return err
 	}
@@ -240,7 +252,11 @@ func onPair(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 
 // onResume rebinds a connection to an existing session with a one-shot
 // ticket, issues a fresh ticket, then replays the role's OUTBOX in order.
-func onResume(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error {
+// For a long-lived session the resumed frame echoes long and the record's
+// lease is refreshed (RebindConn renews it; AuthConn must use the same
+// renewed horizon so the connection record outlives the resume).
+func onResume(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
+	s := r.Store
 	if f.V != wire.ProtocolVersion {
 		return errf(wire.CodeBadVersion, "unsupported protocol version")
 	}
@@ -266,6 +282,12 @@ func onResume(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error
 	if err != nil {
 		return err
 	}
+	// A long session is re-leased by RebindConn; the connection record must
+	// follow the same horizon. Short-lived sessions keep si.Exp unchanged.
+	connExp := si.Exp
+	if si.Long {
+		connExp = time.Now().Unix() + r.leaseSec()
+	}
 	err = s.RebindConn(ctx, f.Sid, role, c.ConnID, oldHash, ticketHash(newTk))
 	switch {
 	case errors.Is(err, relay.ErrNoSession):
@@ -275,10 +297,10 @@ func onResume(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error
 	case err != nil:
 		return err
 	}
-	if err := s.AuthConn(ctx, c.ConnID, f.Sid, role, si.Exp); err != nil {
+	if err := s.AuthConn(ctx, c.ConnID, f.Sid, role, connExp); err != nil {
 		return err
 	}
-	if err := c.Poster.Post(ctx, c.ConnID, wire.Frame{T: wire.TypeResumed, Sid: f.Sid, Ticket: newTk}); err != nil {
+	if err := c.Poster.Post(ctx, c.ConnID, wire.Frame{T: wire.TypeResumed, Sid: f.Sid, Ticket: newTk, Long: si.Long}); err != nil {
 		return err
 	}
 	// Replay stashed chunks in order, deleting exactly what was delivered.
@@ -327,6 +349,7 @@ func onData(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error {
 	if err != nil {
 		return err
 	}
+	renewIfLong(ctx, s, c, si)
 	peerConn := si.ClientConn
 	peerRole := relay.RoleClient
 	if ci.Role == relay.RoleClient {
@@ -390,8 +413,42 @@ func onHS(ctx context.Context, r *Router, c Caller, f wire.Frame) error {
 	return err
 }
 
-// onPing replies pong without touching the store.
-func onPing(ctx context.Context, c Caller) error {
+// renewIfLong refreshes a long-lived session's lease on activity (data /
+// ping). Renewal is throttled inside the store: the conditional write only
+// lands once less than half the lease is left, so a busy session still costs
+// at most one write per LeaseSec/2 (requirement 4.2 / 4.6). The calling
+// connection record is renewed under the same throttle — otherwise a long
+// session that never redials would lose its CONN# record after LeaseSec.
+// Short-lived sessions are never touched: their exp stays the fixed
+// ttl+grace value.
+func renewIfLong(ctx context.Context, s *relay.Store, c Caller, si relay.SessionItem) {
+	if !si.Long {
+		return
+	}
+	exp := s.LeaseExpiry()
+	if err := s.RenewSession(ctx, si.Sid, exp); err != nil {
+		logJSON(map[string]any{
+			"route": "$default", "conn": c.ConnID, "sid": si.Sid, "action": "renew", "result": "error",
+		})
+	}
+	if err := s.RenewConn(ctx, c.ConnID, exp); err != nil {
+		logJSON(map[string]any{
+			"route": "$default", "conn": c.ConnID, "sid": si.Sid, "action": "renew_conn", "result": "error",
+		})
+	}
+}
+
+// onPing replies pong. For a long-lived session it also renews the lease
+// (the 4-minute keepalive is the cheapest reliable activity signal); for a
+// short-lived session it still writes nothing — only the two reads needed to
+// learn the session mode.
+func onPing(ctx context.Context, s *relay.Store, c Caller) error {
+	ci, err := s.GetConn(ctx, c.ConnID)
+	if err == nil && ci.Sid != "" {
+		if si, serr := s.GetSession(ctx, ci.Sid); serr == nil {
+			renewIfLong(ctx, s, c, si)
+		}
+	}
 	return c.Poster.Post(ctx, c.ConnID, wire.Frame{T: wire.TypePong})
 }
 

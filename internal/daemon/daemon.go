@@ -168,17 +168,24 @@ func (d *Daemon) connect(ctx context.Context, code, name, relay string) (Session
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	if _, err := d.pool.Add(s); err != nil {
+	finalName, err := d.pool.Add(s)
+	if err != nil {
 		_ = s.Close()
 		return SessionInfo{}, err
 	}
-	return s.Status(), nil
+	info := s.Status()
+	// Daemon-level event: per-session events live in the session's own
+	// <home>/client-audit-<sid8>.log (multi-session-desktop requirement 5.1).
+	d.audit.Logf("CONNECT sid=%s name=%s relay=%s", info.SID, finalName, relay)
+	return info, nil
 }
 
 // disconnect closes one target or all sessions (disconnect RPC).
 func (d *Daemon) disconnect(target string, all bool) ([]string, error) {
 	if all {
-		return d.pool.closeAll(), nil
+		closed := d.pool.closeAll()
+		d.audit.Logf("DISCONNECT all closed=%v", closed)
+		return closed, nil
 	}
 	s, err := d.pool.Resolve(target)
 	if err != nil {
@@ -188,5 +195,6 @@ func (d *Daemon) disconnect(target string, all bool) ([]string, error) {
 	if err := d.pool.Remove(name); err != nil {
 		return nil, err
 	}
+	d.audit.Logf("DISCONNECT sid=%s name=%s", s.sid, name)
 	return []string{name}, nil
 }

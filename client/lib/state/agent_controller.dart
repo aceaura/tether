@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -10,7 +11,6 @@ import '../services/agent_binary.dart';
 import 'log_source.dart';
 import 'state_mirror.dart';
 
-const policyDefine = String.fromEnvironment('TETHER_POLICY');
 const autoStartDefine = String.fromEnvironment('TETHER_AUTOSTART');
 
 Duration _clampDur(Duration d, Duration lo, Duration hi) =>
@@ -19,26 +19,41 @@ Duration _clampDur(Duration d, Duration lo, Duration hi) =>
 class AgentController extends ChangeNotifier implements LogSource {
   AgentController({
     AgentHost? host,
+    AgentHost? elevatedHost,
     StateMirror? mirror,
+    String? agentHome,
     String? Function()? resolveBinary,
     this.extraEnv = const {},
-    bool elevated = false,
+    this.long = false,
   })  : host = host ?? ProcessHost(),
+        elevatedHost = elevatedHost,
         mirror = mirror ?? StateMirror(tetherHome()),
+        _agentHomeDir = agentHome,
         _resolveBinary = resolveBinary ?? resolveAgentBinary {
-    state.elevated = elevated;
     state.relayPreset = relayDefine.isNotEmpty;
     if (relayDefine.isNotEmpty) state.relay = relayDefine;
-    if (policyDefine.isNotEmpty) state.policy = policyDefine;
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
     this.host.lines.listen(_onLine);
     this.host.exits.listen(_onExit);
+    elevatedHost?.lines.listen(_onLine);
+    elevatedHost?.exits.listen(_onExit);
   }
 
   final AgentHost host;
+
+  /// Host used when the holder picks 管理员; null when elevation is unavailable.
+  final AgentHost? elevatedHost;
   final StateMirror mirror;
+  final String? _agentHomeDir;
   final String? Function() _resolveBinary;
   final Map<String, String> extraEnv;
+
+  /// 长期会话（Requirement 3.2 / 3.4）：argv 带 `-long` 且不传 `-ttl` / `-idle`。
+  /// 省略时退回 `mirror.home`，单会话调用方行为不变。
+  String get agentHome => _agentHomeDir ?? mirror.home;
+
+  /// 会话模式：true = 长期（自动重连、不设 TTL / 空闲超时），false = 临时。
+  bool long;
 
   /// Unattended start for preset-relay builds (`--dart-define=TETHER_AUTOSTART=true`).
   bool get autoStart => autoStartDefine == 'true' && state.relayPreset;
@@ -46,13 +61,18 @@ class AgentController extends ChangeNotifier implements LogSource {
   final List<LogEvent> logs = [];
   @override
   String filter = 'all';
-  ConfirmRequest? confirm;
   String? configError;
   String? binaryError;
   ParserContext _ctx = ParserContext();
   Timer? _tick;
   bool _disposed = false;
   bool _restartPending = false;
+  late AgentHost _activeHost = host;
+
+  /// This process' own privilege, captured the first time a session starts
+  /// (main writes the probe result into [SessionState.elevated] before that).
+  bool _selfElevated = false;
+  bool _selfElevatedKnown = false;
 
   @override
   List<LogEvent> get filteredLogs => filter == 'all'
@@ -84,10 +104,6 @@ class AgentController extends ChangeNotifier implements LogSource {
     if (last == null) return state.idle;
     return _clampDur(state.idle - DateTime.now().difference(last), Duration.zero, state.idle);
   }
-
-  Duration get confirmLeft => confirm == null
-      ? Duration.zero
-      : _clampDur(confirm!.deadline.difference(DateTime.now()), Duration.zero, const Duration(seconds: 60));
 
   @override
   void setFilter(String f) {
@@ -123,20 +139,36 @@ class AgentController extends ChangeNotifier implements LogSource {
     state.inBytes = 0;
     state.startedAt = null;
     state.lastEventAt = null;
-    confirm = null;
+    state.cooldownUntil = null;
+    state.cooldownReason = '';
+    // PRIVILEGE decides which host runs this one session; an already elevated
+    // process needs no second prompt, so it stays on the piped host.
+    if (!_selfElevatedKnown) {
+      _selfElevated = state.elevated;
+      _selfElevatedKnown = true;
+    }
+    final wantAdmin = state.privilege == 'admin';
+    final elevated = elevatedHost;
+    final useElevatedHost = wantAdmin && elevated != null && !_selfElevated;
+    _activeHost = useElevatedHost ? elevated : host;
+    state.elevated = wantAdmin || _selfElevated;
     _add(LogEvent(DateTime.now(), LogTag.relay, 'dialing ${state.relay}'));
+    // 长期模式不设 TTL / 空闲超时（Requirement 3.2）：只带 `-long`，不传 `-ttl` / `-idle`。
     final args = [
       '-relay', state.relay,
       '-mode', state.mode,
-      '-policy', state.policy,
-      '-ttl', state.ttlText,
-      '-idle', state.idleText,
+      if (long) '-long',
+      if (!long) ...['-ttl', state.ttlText, '-idle', state.idleText],
       '-pair-ttl', state.pairTtlText,
-      if (state.policy == 'confirm') '-confirm-stdio',
       if (state.name.trim().isNotEmpty) ...['-name', state.name.trim()],
     ];
     try {
-      await host.spawn(bin, args, {'TETHER_HOME': mirror.home, ...extraEnv});
+      Directory(agentHome).createSync(recursive: true);
+    } catch (_) {
+      // 会话目录由 agent 自己兜底创建；这里失败不阻止启动。
+    }
+    try {
+      await _activeHost.spawn(bin, args, {'TETHER_HOME': agentHome, ...extraEnv});
     } catch (e) {
       state.status = SessionStatus.error;
       state.errorText = 'spawn 失败: $e';
@@ -144,16 +176,22 @@ class AgentController extends ChangeNotifier implements LogSource {
       notifyListeners();
       return;
     }
-    state.agentPid = host.pid;
+    state.agentPid = _activeHost.pid;
     _sync();
   }
 
   void stop() {
     if (!live && state.status != SessionStatus.error) return;
     state.status = SessionStatus.stopping;
-    confirm = null;
     _add(LogEvent(DateTime.now(), LogTag.relay, 'session stopped by holder'));
-    host.kill();
+    _activeHost.kill();
+    _sync();
+  }
+
+  /// 没有子进程可等退出码时（恢复出来的会话、进程已退出）直接落到「已停止」。
+  void markStopped() {
+    if (live) return;
+    state.status = SessionStatus.stopped;
     _sync();
   }
 
@@ -169,19 +207,6 @@ class AgentController extends ChangeNotifier implements LogSource {
   void backToConfig() {
     if (live) return;
     state.status = SessionStatus.config;
-    confirm = null;
-    _sync();
-  }
-
-  void allow() => _answer('y');
-  void deny() => _answer('n');
-
-  void _answer(String key) {
-    final c = confirm;
-    if (c == null) return;
-    host.writeKey(key);
-    _add(LogEvent(DateTime.now(), LogTag.cmd, key == 'y' ? 'confirmed ✓ y' : 'rejected ✗ n'));
-    confirm = null;
     _sync();
   }
 
@@ -196,6 +221,8 @@ class AgentController extends ChangeNotifier implements LogSource {
           state.pairCode = s.code;
           state.pairIssuedAt = now;
           state.pairExpiresAt = now.add(state.pairTtl);
+          state.cooldownUntil = null;
+          state.cooldownReason = '';
           if (state.status == SessionStatus.starting || state.status == SessionStatus.retrying) {
             state.status = SessionStatus.pairing;
           }
@@ -207,17 +234,25 @@ class AgentController extends ChangeNotifier implements LogSource {
         case PairedSignal():
           state.sid = s.sid;
           state.status = SessionStatus.paired;
+          state.cooldownUntil = null;
+          state.cooldownReason = '';
         case RetrySignal():
           state.status = SessionStatus.retrying;
+        case CooldownSignal():
+          // relay 限流：这条会话退避到窗口之后再试，UI 显示冷却提示
+          // （Requirement 1.8）；其他会话不受影响。
+          state.status = SessionStatus.retrying;
+          state.cooldownReason = s.reason;
+          state.cooldownUntil = now.add(s.wait);
         case StartSignal():
           state.ttl = s.ttl;
           state.agentVersion = s.agentVersion;
           state.startedAt = now;
           state.mode = s.mode;
+          state.cooldownUntil = null;
+          state.cooldownReason = '';
         case ModeSignal():
           state.mode = s.mode;
-        case ConfirmSignal():
-          confirm = ConfirmRequest(s.client, s.cmd, now.add(const Duration(seconds: 60)));
         case ControllerStartSignal():
           break;
         case ByeSignal():
@@ -243,22 +278,16 @@ class AgentController extends ChangeNotifier implements LogSource {
       state.errorText = 'agent exited code=$code';
       _add(LogEvent(DateTime.now(), LogTag.err, 'agent exited code=$code'));
     }
-    confirm = null;
     _sync();
     if (restart) unawaited(start());
   }
 
   void _onTick() {
     if (_disposed) return;
-    final c = confirm;
-    if (c != null && DateTime.now().isAfter(c.deadline)) {
-      confirm = null;
-      _add(LogEvent(DateTime.now(), LogTag.warn, 'confirmation timed out'));
-    }
     // The elevated host only learns its pid once the wrapper has written it.
-    state.agentPid = host.pid;
+    state.agentPid = _activeHost.pid;
     mirror.flushLogs();
-    mirror.writeState(state, confirm);
+    mirror.writeState(state, long: long);
     notifyListeners();
   }
 
@@ -275,7 +304,7 @@ class AgentController extends ChangeNotifier implements LogSource {
 
   void _sync() {
     mirror.flushLogs(force: true);
-    mirror.writeState(state, confirm);
+    mirror.writeState(state, long: long);
     notifyListeners();
   }
 
@@ -284,6 +313,7 @@ class AgentController extends ChangeNotifier implements LogSource {
     _disposed = true;
     _tick?.cancel();
     host.dispose();
+    elevatedHost?.dispose();
     super.dispose();
   }
 }

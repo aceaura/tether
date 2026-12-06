@@ -10,7 +10,6 @@ import 'package:tether_desktop_gui/state/state_mirror.dart';
 class FakeHost extends ProcessHost {
   final _lines = StreamController<HostLine>.broadcast();
   final _exits = StreamController<int>.broadcast();
-  final List<String> keys = [];
   List<String> args = [];
   bool killed = false;
 
@@ -29,9 +28,6 @@ class FakeHost extends ProcessHost {
   }
 
   @override
-  void writeKey(String key) => keys.add(key);
-
-  @override
   void kill() => killed = true;
 
   void emit(String line, {bool stderr = false}) => _lines.add(HostLine(line, stderr));
@@ -41,19 +37,21 @@ class FakeHost extends ProcessHost {
 
 void main() {
   late FakeHost host;
+  late FakeHost elevatedHost;
   late AgentController c;
   late Directory home;
 
   setUp(() {
     home = Directory.systemTemp.createTempSync('tether-state-test');
     host = FakeHost();
+    elevatedHost = FakeHost();
     c = AgentController(
       host: host,
+      elevatedHost: elevatedHost,
       mirror: StateMirror(home.path),
       resolveBinary: () => 'fake/tether-agent',
     );
     c.state.relay = 'ws://127.0.0.1:8091';
-    c.state.policy = 'confirm';
   });
 
   tearDown(() {
@@ -65,8 +63,9 @@ void main() {
     expect(c.state.status, SessionStatus.config);
     await c.start();
     expect(c.state.status, SessionStatus.starting);
-    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell', '-policy', 'confirm']));
-    expect(host.args, contains('-confirm-stdio'));
+    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell', '-ttl', '2h']));
+    expect(host.args, isNot(contains('-policy')));
+    expect(host.args, isNot(contains('-confirm-stdio')));
     expect(host.args, containsAllInOrder(['-pair-ttl', '5m']));
 
     host.emit('  PAIR CODE:  ABCD-1234');
@@ -148,19 +147,24 @@ void main() {
     expect(c.ttlLeft, Duration.zero);
   });
 
-  test('confirm prompt expires after 60s and writes keys', () async {
+  test('the privilege choice picks the host that runs the session', () async {
+    c.state.privilege = 'admin';
     await c.start();
-    host.emit('[tether] client=cli cmd=echo hi');
-    await Future<void>.delayed(Duration.zero);
-    expect(c.confirm, isNotNull);
-    c.allow();
-    expect(host.keys, ['y']);
-    expect(c.confirm, isNull);
 
-    host.emit('[tether] client=cli cmd=rm -rf /');
+    expect(elevatedHost.args, isNotEmpty);
+    expect(host.args, isEmpty);
+    expect(c.state.elevated, isTrue);
+
+    // Back to the current user on the next run: the piped host takes over and
+    // the session reports the identity it actually runs with.
+    elevatedHost.exitWith(0);
     await Future<void>.delayed(Duration.zero);
-    c.deny();
-    expect(host.keys, ['y', 'n']);
+    c.backToConfig();
+    c.state.privilege = 'user';
+    await c.start();
+
+    expect(host.args, isNotEmpty);
+    expect(c.state.elevated, isFalse);
   });
 
   test('filtering never drops history', () async {

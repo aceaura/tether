@@ -43,9 +43,9 @@ type Capabilities struct {
 	Cwd              string        `json:"cwd"`
 	HomeDir          string        `json:"home_dir"`
 	PathSep          string        `json:"path_sep"`
-	Policy           string        `json:"policy"`
 	Mode             string        `json:"mode"` // gui | shell
 	TTLLeftS         int64         `json:"ttl_left_sec"`
+	Long             bool          `json:"long"` // long-lived session: no TTL / idle timeout, re-pair instead of exit (requirement 3.7)
 	AgentVersion     string        `json:"agent_version"`
 	ProbeWarnings    []string      `json:"probe_warnings,omitempty"`
 	Input            hid.Support   `json:"input"`
@@ -106,9 +106,12 @@ type Tool struct {
 // lookups and command runners (e.g. a command that never returns for
 // TestProbeBudget) without touching the network or the real PATH.
 type Options struct {
-	Policy       string // reported as-is in Capabilities.Policy
 	AgentVersion string // reported as-is in Capabilities.AgentVersion
 	TTLLeftSec   int64  // reported as-is in Capabilities.TTLLeftS
+
+	// Long is reported as-is in Capabilities.Long: the session was created
+	// in long-lived mode (no TTL / idle timeout).
+	Long bool
 
 	// Mode is guimode.GUI or guimode.Shell; empty means gui. In shell mode
 	// the ops probe is skipped and Input/Screen report reason "shell_mode".
@@ -175,9 +178,9 @@ func Probe(ctx context.Context, opt Options) Capabilities {
 		Elevated:     isElevated(),
 		Codepage:     consoleCodepage(),
 		PathSep:      string(os.PathSeparator),
-		Policy:       opt.Policy,
 		Mode:         mode,
 		TTLLeftS:     opt.TTLLeftSec,
+		Long:         opt.Long,
 		AgentVersion: opt.AgentVersion,
 	}
 	c.Hostname, _ = os.Hostname()

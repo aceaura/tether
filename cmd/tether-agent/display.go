@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/aceaura/tether/internal/proto"
+	"github.com/aceaura/tether/internal/resultblock"
 	"github.com/aceaura/tether/internal/term"
 )
 
@@ -18,25 +19,12 @@ func ShowResult(c proto.Command, r proto.Result) {
 	if r.Rejected != "" {
 		fmt.Fprintf(&sb, "  [REJECTED] %s\n", r.Rejected)
 	}
-	sb.WriteString("  ----- stdout -----\n")
-	writeBlock(&sb, r.Stdout)
-	sb.WriteString("  ----- stderr -----\n")
-	writeBlock(&sb, r.Stderr)
+	sb.WriteString(resultblock.Sections(r.Stdout, r.Stderr))
 	if r.FullOutput != "" {
 		fmt.Fprintf(&sb, "  full output: %s\n", r.FullOutput)
 	}
-	sb.WriteString("  ------------------\n")
+	sb.WriteString(resultblock.Terminator + "\n")
 	term.Println(sb.String())
-}
-
-func writeBlock(sb *strings.Builder, s string) {
-	if s == "" {
-		sb.WriteString("  (empty)\n")
-		return
-	}
-	for _, line := range strings.Split(strings.TrimSuffix(s, "\n"), "\n") {
-		sb.WriteString("  " + line + "\n")
-	}
 }
 
 func orDash(s string) string {

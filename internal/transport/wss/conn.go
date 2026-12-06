@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,13 @@ type Conn struct {
 	reasm  *wire.Reassembler
 	dedupe *wire.Dedupe
 
+	// long is the mode the relay echoed back (paired / resumed). It is
+	// authoritative and may change across a resume.
+	long atomic.Bool
+	// quotaWait holds a pending extra wait (ns) imposed by a relay
+	// rate_limited / unauthenticated reply; resumeLoop consumes it.
+	quotaWait atomic.Int64
+
 	// Test observation counters.
 	resumes        atomic.Int64
 	reassemblyErrs atomic.Int64
@@ -58,12 +66,13 @@ var _ transport.Transport = (*Conn)(nil)
 
 func newConn(u, role, sid, ticket string, sess *crypto.Session, opt Options) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
+	o := opt.withDefaults()
 	c := &Conn{
 		url:          u,
 		sid:          sid,
 		role:         role,
 		sess:         sess,
-		opt:          opt.withDefaults(),
+		opt:          o,
 		ticket:       ticket,
 		ready:        make(chan struct{}),
 		baseCtx:      ctx,
@@ -71,13 +80,18 @@ func newConn(u, role, sid, ticket string, sess *crypto.Session, opt Options) *Co
 		done:         make(chan struct{}),
 		disconnected: make(chan struct{}, 1),
 		inbox:        make(chan []byte, 256),
-		reasm:        wire.NewReassembler(opt.withDefaults().Now),
-		dedupe:       wire.NewDedupe(wire.DedupeWindow, opt.withDefaults().Now),
+		reasm:        wire.NewReassembler(o.Now),
+		dedupe:       wire.NewDedupe(wire.DedupeWindow, o.Now),
 	}
+	c.long.Store(o.Long)
 	go c.resumeLoop()
 	go c.sweepLoop()
 	return c
 }
+
+// Long reports the session mode the relay last echoed (paired / resumed).
+// False means the session must behave as a temporary one.
+func (c *Conn) Long() bool { return c.long.Load() }
 
 // SessionID returns the session id, stable across reconnections.
 func (c *Conn) SessionID() string { return c.sid }
@@ -233,7 +247,7 @@ func (c *Conn) readLoop(ws *websocket.Conn, ctx context.Context) {
 		case wire.TypePing:
 			_ = c.writeFrame(context.Background(), wire.Frame{T: wire.TypePong})
 		case wire.TypeBye:
-			c.shutdown(fmt.Errorf("%w: peer sent bye: %s", transport.ErrClosed, f.Msg))
+			c.shutdown(fmt.Errorf("%w: %w: %s", transport.ErrClosed, ErrPeerBye, f.Msg))
 			return
 		case wire.TypeErr:
 			switch f.Code {
@@ -241,9 +255,28 @@ func (c *Conn) readLoop(ws *websocket.Conn, ctx context.Context) {
 				// Peer dropped one of our partial messages; upper layer resends.
 				c.reassemblyErrs.Add(1)
 				c.logf("peer reported reassembly_failed for mid=%s", f.Msg)
-			case wire.CodeSessionNotFound, wire.CodeBadTicket, wire.CodeUnauthenticated:
+			case wire.CodeSessionNotFound, wire.CodeBadTicket:
+				// Permanent: the relay dropped the session record, so a
+				// long-lived agent has to re-pair (requirement 3.5).
+				c.shutdown(fmt.Errorf("%w: %w: relay error %s: %s",
+					transport.ErrClosed, ErrRePairRequired, f.Code, f.Msg))
+				return
+			case wire.CodeUnauthenticated:
+				if c.long.Load() {
+					// A long-lived session must never be dropped on an auth
+					// window error: wait out the quota and reconnect.
+					c.noteQuota()
+					c.logf("relay error %s: %s (long session: reconnecting after cooldown)", f.Code, f.Msg)
+					c.noteDisconnect(ws)
+					return
+				}
 				c.shutdown(fmt.Errorf("%w: relay error %s: %s", transport.ErrClosed, f.Code, f.Msg))
 				return
+			case wire.CodeRateLimited:
+				if c.long.Load() {
+					c.noteQuota()
+				}
+				c.logf("relay error %s: %s", f.Code, f.Msg)
 			default:
 				c.logf("relay error %s: %s", f.Code, f.Msg)
 			}
@@ -255,7 +288,10 @@ func (c *Conn) readLoop(ws *websocket.Conn, ctx context.Context) {
 
 // resumeLoop detects disconnects, reconnects with backoff and rebinds the
 // session with resume{sid,ticket}. session_not_found/bad_ticket terminate the
-// session permanently (requirement 3A.8: a restarted process lost its keys).
+// session permanently (requirement 3A.8: a restarted process lost its keys);
+// a long-lived session instead surfaces ErrRePairRequired so its owner can
+// pair again (requirement 3.5), and rate_limited / unauthenticated never
+// terminate it at all (requirement 3.6).
 func (c *Conn) resumeLoop() {
 	for {
 		select {
@@ -268,8 +304,13 @@ func (c *Conn) resumeLoop() {
 			if c.isClosed() {
 				return
 			}
+			wait := c.opt.Backoff(attempt)
+			if q := time.Duration(c.quotaWait.Swap(0)); q > wait {
+				wait = q
+				c.logf("resume waiting %s for the relay quota window", wait)
+			}
 			select {
-			case <-time.After(c.opt.Backoff(attempt)):
+			case <-time.After(wait):
 			case <-c.done:
 				return
 			}
@@ -290,6 +331,14 @@ func (c *Conn) resumeLoop() {
 			attempt++
 		}
 	}
+}
+
+// noteQuota arms the extra wait resumeLoop must honour before the next dial:
+// at least the relay's quota window, plus up to 20% jitter so several long
+// sessions behind one IP do not retry on the same tick.
+func (c *Conn) noteQuota() {
+	j := 1 + 0.2*rand.Float64()
+	c.quotaWait.Store(int64(float64(c.opt.QuotaCooldown) * j))
 }
 
 // doResume runs on a freshly dialed ws before readLoop takes over reading.
@@ -323,16 +372,32 @@ func (c *Conn) doResume(ctx context.Context, ws *websocket.Conn) error {
 			c.mu.Lock()
 			c.ticket = f.Ticket // one-time ticket rotated; keys/counters untouched
 			c.mu.Unlock()
+			c.long.Store(f.Long) // relay echo is authoritative
 			c.startEpoch(ws)
 			return nil
 		case wire.TypeErr:
 			ws.CloseNow()
-			if f.Code == wire.CodeSessionNotFound || f.Code == wire.CodeBadTicket {
-				err := fmt.Errorf("%w: resume rejected (%s), re-pair required", transport.ErrClosed, f.Code)
+			switch f.Code {
+			case wire.CodeSessionNotFound, wire.CodeBadTicket:
+				err := fmt.Errorf("%w: %w: resume rejected (%s), re-pair required",
+					transport.ErrClosed, ErrRePairRequired, f.Code)
 				c.shutdown(err)
 				return err
+			case wire.CodeUnauthenticated:
+				// Temporary sessions keep the historical behaviour (retry);
+				// a long-lived one additionally waits out the quota window.
+				if c.long.Load() {
+					c.noteQuota()
+				}
+				return frameErr(f)
+			case wire.CodeRateLimited:
+				if c.long.Load() {
+					c.noteQuota()
+				}
+				return frameErr(f)
+			default:
+				return frameErr(f)
 			}
-			return frameErr(f)
 		}
 	}
 }

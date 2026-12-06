@@ -15,7 +15,7 @@ import (
 func FormatResult(r proto.Result) string {
 	var sb strings.Builder
 	if r.Rejected != "" {
-		fmt.Fprintf(&sb, "[REJECTED by agent policy] %s\n", r.Rejected)
+		fmt.Fprintf(&sb, "[REJECTED] %s\n", r.Rejected)
 	}
 	if r.Stdout != "" {
 		sb.WriteString(r.Stdout)
@@ -41,26 +41,56 @@ func FormatResult(r proto.Result) string {
 }
 
 // FormatSessions renders the ls table with stable columns for harness parsing
-// (requirement 11A.10).
+// (requirement 11A.10). The MODE column reports the session mode reported by
+// the remote agent (multi-session-desktop requirement 3.7/5.2): a long-lived
+// session has no expiry, so TTL_LEFT reads 长期 instead of a countdown.
 func FormatSessions(ss []daemon.SessionInfo) string {
 	var sb strings.Builder
 	tw := tabwriter.NewWriter(&sb, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSID\tOS/ARCH\tPOLICY\tSTATE\tTTL_LEFT\tQUEUE")
+	fmt.Fprintln(tw, "NAME\tSID\tOS/ARCH\tSTATE\tMODE\tTTL_LEFT\tQUEUE")
 	for _, s := range ss {
 		handle := s.SID
 		if len(handle) > daemon.HandleLen {
 			handle = handle[:daemon.HandleLen]
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%s\t%s\t%ds\t%d",
-			s.Name, handle, s.OS, s.Arch, s.Policy, s.State, s.TTLLeftS, s.QueueDepth)
+		mode, ttl := "short", fmt.Sprintf("%ds", s.TTLLeftS)
+		if s.Long {
+			mode, ttl = "long", "长期"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%s\t%s\t%s\t%d",
+			s.Name, handle, s.OS, s.Arch, s.State, mode, ttl, s.QueueDepth)
 		if s.HeldBy != "" {
 			// Held sessions get a trailing held-by=<client> cell (design §9.7).
 			fmt.Fprintf(tw, "\theld-by=%s", s.HeldBy)
+		}
+		if s.Invalid {
+			// A session whose relay record is gone stays listed with its
+			// reason (multi-session-desktop requirement 5.3).
+			fmt.Fprintf(tw, "\tinvalid=%s", s.InvalidReason)
 		}
 		fmt.Fprintln(tw)
 	}
 	tw.Flush()
 	return sb.String()
+}
+
+// sessionModeText renders the session mode reported by the remote agent
+// (multi-session-desktop requirement 3.7).
+func sessionModeText(long bool) string {
+	if long {
+		return "长期 (long: no TTL / idle expiry)"
+	}
+	return "临时 (short: ttl + idle expiry)"
+}
+
+// ttlText renders the remaining lifetime. A long-lived session has no
+// deadline: the wire value is 0 / -1 and the human form says so instead of
+// printing a misleading countdown.
+func ttlText(long bool, ttlLeftS int64) string {
+	if long {
+		return "长期 (no expiry)"
+	}
+	return fmt.Sprintf("%ds", ttlLeftS)
 }
 
 // FormatCapsShellTable renders only the shell table (used by info --shells).
@@ -81,16 +111,17 @@ func FormatCapsShellTable(c caps.Capabilities) string {
 }
 
 // FormatCaps renders the capabilities manifest in human-readable form, with a
-// shell table carrying family/version/recommended (design §11).
+// shell table carrying family/version/recommended (design §11). The session
+// mode line reports the agent-reported long/short mode (requirement 3.7).
 func FormatCaps(c caps.Capabilities) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "os:        %s/%s (%s)\n", c.OS, c.Arch, c.OSVersion)
 	fmt.Fprintf(&sb, "user:      %s@%s (elevated=%t)\n", c.User, c.Hostname, c.Elevated)
-	fmt.Fprintf(&sb, "policy:    %s\n", c.Policy)
 	fmt.Fprintf(&sb, "mode:      %s\n", c.Mode)
+	fmt.Fprintf(&sb, "session:   %s\n", sessionModeText(c.Long))
 	fmt.Fprintf(&sb, "cwd:       %s\n", c.Cwd)
 	fmt.Fprintf(&sb, "home:      %s\n", c.HomeDir)
-	fmt.Fprintf(&sb, "ttl_left:  %ds\n", c.TTLLeftS)
+	fmt.Fprintf(&sb, "ttl_left:  %s\n", ttlText(c.Long, c.TTLLeftS))
 	fmt.Fprintf(&sb, "agent:     %s\n", c.AgentVersion)
 	if c.Codepage != 0 {
 		fmt.Fprintf(&sb, "codepage:  %d\n", c.Codepage)

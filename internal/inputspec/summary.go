@@ -8,26 +8,22 @@ import (
 	"github.com/aceaura/tether/internal/proto"
 )
 
-// Summary is the confirm-tty description: text content is shown in full because
-// the holder is being asked to approve it (design D6).
-func Summary(ev []proto.InputEvent) string { return summarize(ev, false) }
+// TextPreviewRunes caps how much of a text event's first line reaches the
+// audit log; everything past it is reported as a character count.
+const TextPreviewRunes = 1024
 
-// AuditSummary is the audit-log description: text is reduced to a rune count,
-// never the content (design D6, requirement 5.2).
-func AuditSummary(ev []proto.InputEvent) string { return summarize(ev, true) }
+// AuditSummary is the audit-log description: text is reduced to its first line
+// capped at TextPreviewRunes, plus a character count for the rest (design D6).
+func AuditSummary(ev []proto.InputEvent) string { return summarize(ev) }
 
-func summarize(ev []proto.InputEvent, redact bool) string {
+func summarize(ev []proto.InputEvent) string {
 	parts := make([]string, 0, len(ev))
 	for _, e := range ev {
 		switch e.Type {
 		case "key":
 			parts = append(parts, fmt.Sprintf("key %s %s", e.Key, e.Action))
 		case "text":
-			if redact {
-				parts = append(parts, fmt.Sprintf("text <%d runes>", utf8.RuneCountInString(e.Text)))
-			} else {
-				parts = append(parts, fmt.Sprintf("text %q", e.Text))
-			}
+			parts = append(parts, auditText(e.Text))
 		case "mouse_move":
 			parts = append(parts, fmt.Sprintf("move %d,%d", e.X, e.Y))
 		case "mouse_button":
@@ -39,4 +35,19 @@ func summarize(ev []proto.InputEvent, redact bool) string {
 		}
 	}
 	return fmt.Sprintf("%d events: %s", len(ev), strings.Join(parts, "; "))
+}
+
+func auditText(s string) string {
+	first := s
+	if i := strings.IndexAny(first, "\r\n"); i >= 0 {
+		first = first[:i]
+	}
+	shown := []rune(first)
+	if len(shown) > TextPreviewRunes {
+		shown = shown[:TextPreviewRunes]
+	}
+	if omitted := utf8.RuneCountInString(s) - len(shown); omitted > 0 {
+		return fmt.Sprintf("text %q +%d 字符", string(shown), omitted)
+	}
+	return fmt.Sprintf("text %q", string(shown))
 }

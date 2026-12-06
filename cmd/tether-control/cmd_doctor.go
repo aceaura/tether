@@ -69,11 +69,27 @@ func runDoctor(ctx context.Context, _ []string) int {
 		if err := c.Call(callCtx, "ls", nil, &out); err != nil {
 			check("session pool", false, err.Error())
 		} else {
-			check("session pool", true, fmt.Sprintf("%d session(s)", len(out.Sessions)))
+			invalid := 0
+			for _, s := range out.Sessions {
+				if s.Invalid {
+					invalid++
+				}
+			}
+			detail := fmt.Sprintf("%d session(s)", len(out.Sessions))
+			if invalid > 0 {
+				detail += fmt.Sprintf(", %d invalid (relay record gone — re-pair or disconnect)", invalid)
+			}
+			check("session pool", true, detail)
 		}
 	} else {
 		check("session pool", false, "daemon unavailable")
 	}
+
+	// 9. binary sources (multi-session-desktop requirement 8.1): where
+	// tether-control / tether-control-daemon / tether-agent resolve from.
+	locs := resolveBinaries()
+	binOK, binDetail := binarySourceSummary(locs)
+	check("binary sources", binOK, binDetail)
 
 	if failures > 0 {
 		return 1

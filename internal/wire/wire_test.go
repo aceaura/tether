@@ -399,3 +399,50 @@ func TestCodecTamperedChunkFails(t *testing.T) {
 		t.Fatalf("Unmarshal accepted a tampered chunk")
 	}
 }
+
+func TestFrameLongRoundTrip(t *testing.T) {
+	hello := Frame{T: TypeHello, V: ProtocolVersion, PairHash: "ph", Long: true}
+	b, err := Encode(hello)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if !strings.Contains(string(b), `"long":true`) {
+		t.Fatalf("encoded hello missing long: %s", b)
+	}
+	got, err := Decode(b)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !got.Long {
+		t.Fatalf("decoded hello lost long")
+	}
+
+	plain := Frame{T: TypeHello, V: ProtocolVersion, PairHash: "ph"}
+	b, err = Encode(plain)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if strings.Contains(string(b), "long") {
+		t.Fatalf("short-lived hello must omit long: %s", b)
+	}
+	got, err = Decode(b)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if got.Long {
+		t.Fatalf("short-lived hello decoded as long")
+	}
+
+	paired := Frame{T: TypePaired, Sid: "s", Ticket: "tk", Role: "agent", Long: true, ExpireAt: 42}
+	b, err = Encode(paired)
+	if err != nil {
+		t.Fatalf("Encode paired: %v", err)
+	}
+	got, err = Decode(b)
+	if err != nil {
+		t.Fatalf("Decode paired: %v", err)
+	}
+	if !got.Long || got.ExpireAt != 42 {
+		t.Fatalf("paired echo lost long/exp: %+v", got)
+	}
+}

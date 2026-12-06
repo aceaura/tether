@@ -7,13 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tether_desktop_gui/agent/models.dart';
 import 'package:tether_desktop_gui/agent/process_host.dart';
 import 'package:tether_desktop_gui/main.dart';
-import 'package:tether_desktop_gui/state/agent_controller.dart';
-import 'package:tether_desktop_gui/state/state_mirror.dart';
+import 'package:tether_desktop_gui/state/session_manager.dart';
 
 class FakeHost extends ProcessHost {
   final _lines = StreamController<HostLine>.broadcast();
   final _exits = StreamController<int>.broadcast();
-  final List<String> keys = [];
+  List<String> args = [];
 
   @override
   Stream<HostLine> get lines => _lines.stream;
@@ -22,10 +21,9 @@ class FakeHost extends ProcessHost {
   Stream<int> get exits => _exits.stream;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {}
-
-  @override
-  void writeKey(String key) => keys.add(key);
+  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+    this.args = args;
+  }
 
   @override
   void kill() {}
@@ -35,9 +33,18 @@ class FakeHost extends ProcessHost {
   void exitWith(int code) => _exits.add(code);
 }
 
+/// 页面内自带滚动区域，点之前先滚进视口（最小窗口 1180×720 下表单比视口高）。
+Future<void> _tap(WidgetTester tester, String key) async {
+  final finder = find.byKey(Key(key));
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump();
+}
+
 void main() {
   late FakeHost host;
-  late AgentController c;
+  late SessionManager manager;
   late Directory home;
 
   setUp(() {
@@ -45,66 +52,86 @@ void main() {
         .setMockMethodCallHandler(SystemChannels.platform, (call) async => null);
     home = Directory.systemTemp.createTempSync('tether-widget-test');
     host = FakeHost();
-    c = AgentController(
-      host: host,
-      mirror: StateMirror(home.path),
-      resolveBinary: () => 'fake/tether-agent',
+    manager = SessionManager(
+      home: home.path,
+      resolveAgentBinary: () => 'fake/tether-agent',
+      resolveCliBinary: () => 'fake/tether-control',
+      hostFactory: () => host,
+      elevatedHostFactory: (_) => FakeHost(),
     );
-    c.state.relay = 'ws://127.0.0.1:8091';
-    c.state.policy = 'confirm';
   });
 
-  tearDown(() {
-    c.dispose();
-    home.deleteSync(recursive: true);
-  });
+  testWidgets('create -> manage -> start -> pair code -> filter -> stop', (tester) async {
+    // 必须在 binding 的 postTest 之前释放（AgentController 起了 1 秒周期 timer），
+    // 所以用 body 内注册的 addTearDown（LIFO，早于全局 tearDown）。
+    addTearDown(() {
+      manager.dispose();
+      try {
+        home.deleteSync(recursive: true);
+      } on FileSystemException {
+        // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+      }
+    });
 
-  testWidgets('config -> start -> pair code -> confirm -> allow -> filter -> stop', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1100, 720));
-    await tester.pumpWidget(TetherApp(controller: c));
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    await tester.pumpWidget(TetherApp(sessions: manager));
     await tester.pump();
 
-    expect(find.byKey(const Key('start-button')), findsOneWidget);
+    // 空态：一句指引 + 「新建会话」。
+    expect(find.byKey(const Key('empty-title')), findsOneWidget);
+    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+    expect(find.byKey(const Key('quota-banner')), findsOneWidget);
+
+    await _tap(tester, 'new-session-button');
+    expect(find.byKey(const Key('role-agent')), findsOneWidget);
+
+    await _tap(tester, 'role-agent');
     expect(find.byKey(const Key('relay-input')), findsOneWidget);
+    expect(find.byKey(const Key('start-button')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('start-button')));
+    await tester.enterText(find.byKey(const Key('relay-input')), 'ws://127.0.0.1:8091');
     await tester.pump();
-    expect(c.state.status, SessionStatus.starting);
+    await _tap(tester, 'start-button');
+
+    // 创建只建条目：不 spawn、不 connect，并跳回会话管理页选中新会话。
+    expect(manager.sessions.length, 1);
+    expect(host.args, isEmpty);
+    final id = manager.sessions.first.id;
+    expect(find.byKey(Key('session-row-$id')), findsOneWidget);
+    expect(find.byKey(const Key('detail-name')), findsOneWidget);
+    expect(find.byKey(const Key('relay-input')), findsNothing);
+
+    // 行内唯一主操作：未存活时是「启动」。
+    await _tap(tester, 'row-action-$id');
+    await tester.pump();
+    expect(manager.sessions.first.status, SessionStatus.starting);
+    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));
 
     host.emit('  PAIR CODE:  ABCD-1234');
     await tester.pump();
     expect(find.byKey(const Key('pair-code')), findsOneWidget);
     expect(find.text('ABCD-1234'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('copy-pair')));
-    await tester.pump();
+    await _tap(tester, 'copy-pair');
     expect(find.text('已复制'), findsOneWidget);
 
     host.emit('2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s');
     host.emit('  cmd: echo ui-flow');
-    host.emit('[tether] client=cli cmd=echo ui-flow');
     await tester.pump();
-    expect(find.byKey(const Key('confirm-bar')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('allow-button')));
-    await tester.pump();
-    expect(host.keys, ['y']);
     expect(find.byKey(const Key('confirm-bar')), findsNothing);
 
     host.emit('2026-12-05T10:00:01Z EXEC screen id=abc level=1 bytes=99 sha=x 100x100 monitor=0 dur=2ms');
     await tester.pump();
-    await tester.tap(find.byKey(const Key('chip-cmd')));
-    await tester.pump();
-    expect(c.filter, 'cmd');
+    await _tap(tester, 'chip-cmd');
+    expect(manager.sessions.first.agent!.filter, 'cmd');
     expect(find.textContaining('capture level=1'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('stop-button')));
-    await tester.pump();
-    expect(c.state.status, SessionStatus.stopping);
+    await _tap(tester, 'stop-button');
+    expect(manager.sessions.first.status, SessionStatus.stopping);
 
     host.exitWith(0);
     await tester.pump();
-    expect(c.state.status, SessionStatus.stopped);
+    expect(manager.sessions.first.status, SessionStatus.stopped);
     expect(find.byKey(const Key('config-button')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());

@@ -10,7 +10,6 @@ abstract class AgentHost {
   int get pid;
   bool get running;
   Future<void> spawn(String binary, List<String> args, Map<String, String> env);
-  void writeKey(String key);
   void kill();
   Future<void> dispose();
 }
@@ -46,13 +45,6 @@ class ProcessHost implements AgentHost {
       _proc = null;
       if (!_exits.isClosed) _exits.add(code);
     });
-  }
-
-  @override
-  void writeKey(String key) {
-    final p = _proc;
-    if (p == null) return;
-    p.stdin.write('$key\n');
   }
 
   @override

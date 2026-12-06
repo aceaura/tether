@@ -66,6 +66,8 @@ func run(args []string) int {
 		return runRelease(ctx, args[1:])
 	case "doctor":
 		return runDoctor(ctx, args[1:])
+	case "which":
+		return runWhich(ctx, args[1:])
 	case "daemon":
 		return runDaemon(args[1:])
 	case "daemon-stop":
@@ -98,6 +100,7 @@ usage:
   tether-control hold [--target N] [--ttl 5m]
   tether-control release [--target N] [--token T]
   tether-control doctor
+  tether-control which [--json]   # resolved absolute paths + source of the three binaries
   tether-control daemon            # run the daemon in the foreground (debug)
   tether-control daemon-stop
   tether-control version
@@ -156,7 +159,8 @@ func ensureClient(ctx context.Context) (*daemon.Client, int) {
 }
 
 // resolveTarget applies --target > TETHER_TARGET > unique session. An empty
-// pool exits 3, ambiguity exits 4 (requirement 11A.7/11A.8).
+// pool exits 3, ambiguity exits 4 (requirement 11A.7/11A.8). The priority is
+// unchanged by multi-session support (multi-session-desktop requirement 5.4).
 func resolveTarget(ctx context.Context, c *daemon.Client, flagTarget string) (string, int) {
 	if flagTarget != "" {
 		return flagTarget, ExitOK
@@ -170,15 +174,23 @@ func resolveTarget(ctx context.Context, c *daemon.Client, flagTarget string) (st
 	if err := c.Call(ctx, "ls", nil, &out); err != nil {
 		return "", exitCodeForError(err)
 	}
-	switch len(out.Sessions) {
+	return pickTarget(out.Sessions)
+}
+
+// pickTarget resolves the implicit target from the session list: the sole
+// session, or an explicit --target / TETHER_TARGET requirement. It is split out
+// of resolveTarget so the multi-session discipline is unit-testable without a
+// running daemon.
+func pickTarget(sessions []daemon.SessionInfo) (string, int) {
+	switch len(sessions) {
 	case 0:
 		fmt.Fprintln(os.Stderr, "session pool is empty — run: tether-control connect <code>")
 		return "", ExitEmptyPool
 	case 1:
-		return out.Sessions[0].Name, ExitOK
+		return sessions[0].Name, ExitOK
 	default:
-		names := make([]string, 0, len(out.Sessions))
-		for _, s := range out.Sessions {
+		names := make([]string, 0, len(sessions))
+		for _, s := range sessions {
 			names = append(names, s.Name)
 		}
 		fmt.Fprintf(os.Stderr, "multiple sessions; specify --target one of: %s\n", strings.Join(names, ", "))

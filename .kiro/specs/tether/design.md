@@ -9,6 +9,13 @@
 - 表格里的「职责」是单一职责描述。一个函数若需要两句话才能说清职责，说明它应该被拆开。
 - 标 `(v1)` / `(v2)` 的条目不属于 MVP，但接口先留好，避免后期改签名。
 
+> **已被 `multi-session-desktop` 取代（会话时长与 relay 租约）**：本文档中所有「会话时长只由 `-ttl` / `-idle` 决定」
+> 与「relay 会话记录固定 `exp = now + ttl + SessionGrace` 到期」的表述，现只适用于**临时会话模式**（语义不变）。
+> 新 spec `.kiro/specs/multi-session-desktop/` 引入**长期会话模式**（`-long` / `TETHER_LONG`）：长期模式下 agent 不因
+> TTL / 空闲退出并持续心跳 + 自动 resume；relay 与 relay-lambda 对 hello 带 `long=true` 的会话改用**按活动续期的长期租约**
+> （`exp = now + LeaseSec`、剩余 < `LeaseSec/2` 续期、双方 detached 超 `DetachedGrace` 回收、`bye` 立即回收），
+> wire 帧新增可选字段 `long`（协议版本仍为 v3）。见该 spec 需求 3 与需求 4。本文档各节保留为历史记录，不重写。
+
 ---
 
 ## 概览
@@ -19,7 +26,7 @@
  │  Claude Code ├─ tether CLI (短命) ─┐          │   │  $connect            │   │   ├ 配对/握手    │
  │  Codex ┘                           ▼          │   │  $disconnect         │   │   ├ 能力探测     │
  │                        ┌──────────────────┐   │   │  $default            │   │   ├ shell 执行器 │
- │     本地 socket ──────▶│ tetherd 常驻      │◀──┼WSS┤        │             ├WSS┤   ├ 策略        │
+ │     本地 socket ──────▶│ tetherd 常驻      │◀──┼WSS┤        │             ├WSS┤   ├ 心跳        │
  │   (0600/命名管道)      │  会话池           │   │   │     Lambda           │   │   └ 审计/显示   │
  │                        │  会话密钥         │   │   │        │             │   └──────────────────┘
  │                        │  nonce 计数器     │   │   │     DynamoDB         │
@@ -52,7 +59,7 @@ github.com/aceaura/tether          (单一 Go module, go 1.26.0)
 │   └── tether-mcp/        main.go                              (v2)
 │
 ├── internal/
-│   ├── proto/      proto.go  readonly.go  dangerous.go  truncate.go
+│   ├── proto/      proto.go  truncate.go
 │   ├── wire/       frame.go  split.go  reassemble.go  dedupe.go  keepalive.go  codec.go
 │   ├── crypto/     paircode.go  handshake.go  session.go  ticket.go
 │   ├── transport/  transport.go  wss/dial.go wss/conn.go  stub/stub.go  sqs/sqs.go
@@ -60,7 +67,6 @@ github.com/aceaura/tether          (单一 Go module, go 1.26.0)
 │   ├── shelldoc/   dialect.go                          (client 侧静态方言表)
 │   ├── shell/      shell.go  argv.go  run.go  run_windows.go  run_unix.go
 │   │               ansi.go  encoding.go  encoding_windows.go
-│   ├── policy/     policy.go  readonly.go  confirm.go  auto.go  tty.go
 │   ├── daemon/     daemon.go  rpc.go  pool.go  session.go  queue.go  launch.go
 │   │               sock_unix.go  sock_windows.go  naming.go
 │   ├── agentcore/  agent.go  exec.go  heartbeat.go  lifecycle.go  audit.go
@@ -84,14 +90,14 @@ github.com/aceaura/tether          (单一 Go module, go 1.26.0)
 ```
 cmd/* ──▶ internal/{daemon,agentcore,config,shelldoc,version}
 internal/daemon ──▶ internal/{transport,wire,crypto,proto,caps,config}
-internal/agentcore ──▶ internal/{transport,wire,crypto,proto,caps,shell,policy,config}
+internal/agentcore ──▶ internal/{transport,wire,crypto,proto,caps,shell,config}
 internal/transport/wss ──▶ internal/wire
 internal/wire ──▶ internal/crypto
-internal/{proto,crypto,caps,shell,policy,shelldoc,version} ──▶ 仅标准库与 x/*
+internal/{proto,crypto,caps,shell,shelldoc,version} ──▶ 仅标准库与 x/*
 relay-lambda/handler ──▶ relay-lambda/store, internal/wire   (禁止 import internal/crypto)
 ```
 
-**硬约束**：`internal/shell`、`internal/caps`、`internal/policy` 不得 import
+**硬约束**：`internal/shell`、`internal/caps` 不得 import
 `internal/transport`——执行器与探测器必须能脱离网络单测。`relay-lambda` 不得 import
 `internal/crypto`，这在代码层面保证 relay 碰不到密钥（需求 8.9）。
 
@@ -257,46 +263,6 @@ type Ctrl struct {
 > 不要在文档或代码注释里把它说成"双层加密"。
 > HMAC 密钥不预共享，由会话密钥派生：见 §4.2 的 `DeriveHMACSecret`。
 
-### `internal/proto/readonly.go`（原样移植）
-
-| 标识符 | 签名 | 职责 |
-|---|---|---|
-| `shellMetachars` | `var *regexp.Regexp` | 匹配可串接或重定向的元字符，只读模式下命中即拒 |
-| `deniedSubstrings` | `var []string` | 白名单绕过黑名单；移植时追加 `tether-secret` 与 `.tether/`，保留 `qcs-secret`（原 43 条测试用例要求拒它） |
-| `readOnlyPatterns` | `var []*regexp.Regexp` | 只读命令白名单的 5 条正则 |
-| `curlAllowedShort` / `curlAllowedLong` | `const string` / `var map[string]bool` | curl 的 flag 级白名单，挡住 `-o` 落盘 |
-| `checkCurlFlags` | `func checkCurlFlags(cmd string) error` | 逐 flag 校验 curl 调用 |
-| `CheckReadOnly` | `func CheckReadOnly(cmd string) error` | 只读模式总入口：元字符 → 黑名单子串 → curl 专查 → 白名单正则 |
-
-### `internal/proto/dangerous.go`（新增）
-
-| 标识符 | 签名 | 职责 |
-|---|---|---|
-| `dangerousPatterns` | `var []dangerRule` | 危险命令规则表，每条含正则与人读理由 |
-| `CheckDangerous` | `func CheckDangerous(cmd string) error` | `auto` 模式的安全网；命中返回带理由的错误 |
-
-规则表（`dangerRule{re *regexp.Regexp, why string}`），至少覆盖：
-
-| 类别 | 匹配目标 |
-|---|---|
-| 递归删根 | `rm -rf /`、`rm -fr /`、`rm -rf /*`、`rm -rf ~`、`rm -rf $HOME` |
-| Windows 删根 | `Remove-Item -Recurse -Force C:\`、`rd /s /q C:\`、`del /f /s /q C:\` |
-| 格式化 | `mkfs`、`mkfs.*`、`format `、`diskpart`、`Format-Volume`、`Clear-Disk` |
-| 裸写块设备 | `dd ... of=/dev/`、`> /dev/sd`、`> /dev/nvme`、`cipher /w` |
-| 擦除 | `shred`、`wipefs` |
-| fork 炸弹 | `:(){ :|:& };:` 及其空白变体 |
-| 权限自毁 | `chmod -R 777 /`、`chown -R ... /`、`icacls C:\ /grant` |
-| 关机重启 | `shutdown`、`reboot`、`halt`、`poweroff`、`Restart-Computer`、`Stop-Computer` |
-| 账户 | `userdel`、`net user ... /delete` |
-| 防火墙清空 | `iptables -F`、`nft flush ruleset`、`netsh advfirewall reset` |
-| init 杀灭 | `kill -9 1`、`killall -9`、`Stop-Process -Id 4` |
-| 管道执行远程脚本 | `curl … \| sh`、`wget … \| bash`、`iwr … \| iex` |
-| 数据库 | `DROP DATABASE`、`DROP TABLE`、`TRUNCATE TABLE` |
-
-> **必须写进代码注释**：`CheckDangerous` 是安全网，不是安全边界。任何正则都能被变量
-> 展开、base64、别名绕过。它的作用是挡住手滑和模型幻觉，不是挡住攻击者。真正的边界是
-> `confirm` 模式与远端持有者的眼睛。
-
 ### `internal/proto/truncate.go`
 
 | 标识符 | 签名 | 职责 |
@@ -318,7 +284,6 @@ type Ctrl struct {
 | `proto.SignCommand` `VerifyCommand` | 同名 | payload 加 `Shell` `Cwd` `Client` |
 | `proto.SignResult` `VerifyResult` | 同名 | payload 加 `Shell` `DurationMs` |
 | `proto.SignHeartbeat` `VerifyHeartbeat` | 同名 | payload 加 `TTLLeftS` |
-| `proto.CheckReadOnly` 及其全部辅助 | 同名 | `deniedSubstrings` 改两项 |
 | `proto.capString` `Truncate` | `capHeadTail` `Truncate` | 改为头尾保留 |
 | `proto.MaxOutputBytes = 200KB` | `= 64KB` | 解耦于传输上限，按"LLM 读得下的量"定 |
 | `qcs-agent.scrubbedEnv` | `shell.ScrubEnv` | 剥离项改为 `TETHER_*` 四个 |
@@ -375,6 +340,11 @@ type Frame struct {
     ExpireAt int64  `json:"exp,omitempty"`
 }
 ```
+
+> **已被 `multi-session-desktop` 取代（relay 长期租约）**：`Frame` 新增可选字段
+> `Long bool \`json:"long,omitempty"\``（hello 由 agent 请求，paired / resumed 由 relay 回显给两端），
+> `Validate()` 不加校验、`ProtocolVersion` 保持 3，不支持该字段的 relay 忽略它（见新 spec 需求 4.1）。
+> 上面的结构体保留为历史记录。
 
 错误码枚举（`err` 帧的 `Code`，relay 与两端共享这张表）：
 
@@ -672,7 +642,6 @@ type Capabilities struct {
     Cwd               string   `json:"cwd"`
     HomeDir           string   `json:"home_dir"`
     PathSep           string   `json:"path_sep"`
-    Policy            string   `json:"policy"`
     TTLLeftS          int64    `json:"ttl_left_sec"`
     AgentVersion      string   `json:"agent_version"`
     ProbeWarnings     []string `json:"probe_warnings,omitempty"`
@@ -1031,62 +1000,7 @@ OSC      \x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 
 ---
 
-## §7 执行策略 `internal/policy`
-
-### §7.1 `policy.go`
-
-```go
-type Mode string
-const (
-    ModeReadonly Mode = "readonly"
-    ModeConfirm  Mode = "confirm"
-    ModeAuto     Mode = "auto"
-)
-
-type Decision struct {
-    Allow  bool
-    Reason string // Allow==false 时填入 Result.Rejected
-}
-
-type Policy interface {
-    Mode() Mode
-    Check(ctx context.Context, c proto.Command) Decision
-}
-```
-
-| 函数 | 签名 | 职责 |
-|---|---|---|
-| `ParseMode` | `func ParseMode(s string) (Mode, error)` | 解析 `-policy` 取值，非法值报错并列出合法值 |
-| `New` | `func New(m Mode, out io.Writer, tty TTY) (Policy, error)` | 按模式构造策略；`confirm` 无可用 tty 时返回错误（需求 7.7） |
-
-### §7.2 三个实现
-
-| 文件 | 类型 | `Check` 行为 |
-|---|---|---|
-| `readonly.go` | `readonlyPolicy` | 调 `proto.CheckReadOnly`，错误即 `Decision{false, err.Error()}` |
-| `auto.go` | `autoPolicy` | 调 `proto.CheckDangerous`，命中即拒；否则放行 |
-| `confirm.go` | `confirmPolicy` | 在 tty 上打印完整命令与来源 `client`，等 `y`/`n`；`ConfirmTimeout` 超时按拒 |
-
-### §7.3 `tty.go`
-
-```go
-type TTY interface {
-    ReadKey(ctx context.Context) (rune, error)
-    Write(p []byte) (int, error)
-    Close() error
-}
-```
-
-| 函数 | 签名 | 职责 |
-|---|---|---|
-| `OpenTTY` | `func OpenTTY() (TTY, error)` | Unix 打开 `/dev/tty`，Windows 打开 `CONIN$`；不可用返回错误 |
-| `NewFakeTTY` | `func NewFakeTTY(keys string) TTY` | 测试替身，按序返回预设按键 |
-
-> `confirm` 必须读 `/dev/tty` 而非 `os.Stdin`：agent 可能被 `nohup`/重定向启动，此时
-> stdin 不是终端，读它会立即 EOF 从而把每条命令都判成拒绝。读不到 tty 就在**启动时**
-> 报错退出，绝不静默降级为 `auto`（需求 7.7）。
-
-### §7.4 审计与显示格式
+## §7 审计与显示格式
 
 `internal/agentcore/audit.go`：
 
@@ -1099,12 +1013,11 @@ type TTY interface {
 固定行格式（需求 11B.5）：
 
 ```
-START    policy=confirm host=<h> user=<u> ttl=2h agent=<ver>
+START    mode=shell host=<h> user=<u> ttl=2h agent=<ver>
 PAIRCODE code=ABCD-EFGH expires_in=5m
 PAIRED   sid=<sid> client=<name>
 RECV     id=<id> client=kiro shell=bash cwd=/srv timeout=60s cmd="systemctl status nginx"
-CONFIRM  id=<id> answer=y
-REJECTED id=<id> reason="command not in read-only allowlist"
+REJECTED id=<id> reason="unknown shell zsh; available: bash, sh"
 EXEC     id=<id> exit=0 dur=842ms truncated=false timed_out=false
 RESUME   sid=<sid> attempt=2
 BYE      reason=ttl_expired
@@ -1142,6 +1055,14 @@ STOP
 |---|---|---|---|---|
 | 配对槽 | `PAIR#<pair_hash>` | `META` | `agent_conn` `sid` `hs_msg1` `ttl_sec` `attempts`(N) | `now + PairCodeTTL` |
 | 会话 | `SESS#<sid>` | `META` | `agent_conn` `client_conn` `tk_agent_hash` `tk_client_hash` `state` `created`(N) | `now + ttl + SessionGrace` |
+
+> **已被 `multi-session-desktop` 取代（relay 长期租约）**：上表「会话」条目的 `exp = now + ttl + SessionGrace`
+> （原固定 2h10m 到期）只适用于 **hello 未携带 `long` 的临时会话，行为完全保持不变**。长期会话新增
+> `long`(BOOL) 属性，`exp = now + LeaseSec` 并在任一角色有活动（data / ping / resume）时续期
+> （剩余低于 `LeaseSec/2` 时延长，relay-lambda 侧对 `exp` 更新按每会话 ≥ `LeaseSec/4` 节流）；
+> 双方连接都 detached 时 `MarkDetached` 把 `exp` 压到 `now + DetachedGrace`（默认 30m）后回收，
+> 任一方 `bye` 立即回收会话记录与 outbox。自托管 `tether-relay` 与 `relay-lambda` 实现一致的长期语义
+> （见新 spec 需求 4.2 / 4.3 / 4.4 / 4.6 / 4.7）。
 | 暂存分片 | `SESS#<sid>` | `OUTBOX#<role>#<ts_ms:013d>#<mid>#<seq:06d>` | `frame`(S, 完整帧 JSON) | `now + OutboxTTL` |
 | 连接 | `CONN#<connId>` | `META` | `sid` `role` `state`(new/pending/authed) `pair_hash` | 建连时 `now + ConnAuthWindow`；鉴权后续期到会话 exp |
 | 限流 | `RL#<sourceIp>` | `PAIR` / `HELLO` | `attempts`(N) | `now + IPRateWindow` |
@@ -1201,6 +1122,11 @@ STOP
 | | `onData` | `func onData(ctx, s *Store, c Caller, f wire.Frame) error` | 查对端连接 → 转发；`GoneException` 则 `Enqueue` |
 | | `onPing` | `func onPing(ctx, c Caller) error` | 回 `pong`，不触碰存储 |
 | | `onBye` | `func onBye(ctx, s *Store, c Caller, f wire.Frame) error` | 转发给对端并 `CloseSession` |
+
+> **已被 `multi-session-desktop` 取代（relay 长期租约与限流共存）**：`onHello` 需透传 `long`（`CreatePair` 增字段）；
+> `onPair` 对长期会话用 lease 而非 `ttl + grace`，并在两个 `paired` 帧回显 `Long`；`onResume` 回显 `Long` 并续期；
+> `defaultroute` 的 data / ping 对长期会话触发节流续期；`handleConnect` 改用独立的连接预算（`RLKindConnect`），
+> **resume 帧本身不计 hello 配额**（见新 spec 需求 4.2 / 4.5 / 4.6）。上表其余条目与临时会话路径保持不变。
 | `forward.go` | `NewPoster` | `func NewPoster(cfg aws.Config, domain, stage string) *Poster` | 按事件里的 `domainName`/`stage` 构造 `PostToConnection` 客户端 |
 | | `(*Poster).Post` | `func (p *Poster) Post(ctx, connID string, f wire.Frame) error` | 投递一帧；`GoneException` 原样上抛供调用方决定暂存 |
 | | `(*Poster).PostErr` | `func (p *Poster) PostErr(ctx, connID, code, msg string) error` | 投递一个 `err` 帧，统一错误返回路径 |
@@ -1380,7 +1306,6 @@ type SessionInfo struct {
     SID         string `json:"sid"`
     OS          string `json:"os"`
     Arch        string `json:"arch"`
-    Policy      string `json:"policy"`
     State       string `json:"state"`          // ONLINE | STALE | OFFLINE
     ShellDefault     string `json:"shell_default"`
     ShellRecommended string `json:"shell_recommended"`
@@ -1487,7 +1412,6 @@ agent 侧的单并发检查（需求 5.7）保留为纵深防御——守护进�
 ```go
 type Agent struct {
     tr      transport.Transport
-    pol     policy.Policy
     caps    caps.Capabilities
     audit   *Audit
     dedupe  *wire.Dedupe
@@ -1499,6 +1423,10 @@ type Agent struct {
     sessDir string          // ~/.tether/sessions/<sid>
 }
 ```
+
+> **已被 `multi-session-desktop` 取代（会话模式）**：`Options` 新增 `Long bool`；长期模式下 `lifecycleLoop`
+> 只响应 `ctx.Done()`（不返回 `ttl_expired` / `idle_timeout`）、`ttlLeftS()` 返回 0、`START` 审计行加 `long=%v`、
+> `sendCaps` 带上 `caps.Long`（见新 spec 需求 3.3 / 3.4 / 3.7）。上面的结构体保留为历史记录。
 
 | 函数 | 签名 | 职责 |
 |---|---|---|
@@ -1521,10 +1449,9 @@ type Agent struct {
 3. `a.busy.CompareAndSwap(false, true)` → 失败则 `reject("busy: …")`。
 4. `a.caps.ShellByName(c.Shell)` → 未指定取 `ShellDefault`；不存在则 `reject` 并列候选。
 5. `shell.ValidateCwd(c.Cwd)` → 失败则 `reject`。
-6. `a.pol.Check(ctx, c)` → `Allow==false` 则 `reject(decision.Reason)`。
-7. `shell.Run(ctx, req)` → 得 `Outcome`。
-8. `proto.Truncate` → 超限则 `writeFullOutput` 并填 `FullOutput`。
-9. `proto.SignResult` → 回发；写审计 `EXEC` 行；`busy` 置回 `false`。
+6. `shell.Run(ctx, req)` → 得 `Outcome`。
+7. `proto.Truncate` → 超限则 `writeFullOutput` 并填 `FullOutput`。
+8. `proto.SignResult` → 回发；写审计 `EXEC` 行；`busy` 置回 `false`。
 
 ### §10.3 `internal/agentcore/heartbeat.go` / `lifecycle.go`
 
@@ -1539,12 +1466,18 @@ type Agent struct {
 状态心跳（60 秒，带 uptime/host/ttl）与保活 `ping`（4 分钟，防空闲断连）是**两件独立的事**，
 不得合并（需求 9.2）。
 
+> **已被 `multi-session-desktop` 取代（会话模式）**：`lifecycleLoop` 在**长期模式**下只响应 `ctx.Done()`，
+> 不再返回 `ttl_expired` / `idle_timeout`；长期会话持续发送心跳（60s）与链路保活（ping 4m），
+> 断线后自动 resume（指数退避 + 抖动），resume 被 relay 永久拒绝（`session_not_found` / `bad_ticket`）
+> 时自动重新配对并继续运行，遇限流 / 鉴权窗口错误时退避重试且不退出进程（见新 spec 需求 3.4 / 3.5 / 3.6）。
+> 临时会话的 `ttl_expired` / `idle_timeout` 行为完全不变。
+
 ### §10.4 `cmd/tether-agent`
 
 | 文件 | 函数 | 职责 |
 |---|---|---|
 | `main.go` | `main` | 解析 flag、建审计、进入 `run` |
-| `flags.go` | `parseFlags` | 定义 `-relay` `-policy` `-ttl` `-idle` `-name` `-v`，校验互斥与取值 |
+| `flags.go` | `parseFlags` | 定义 `-relay` `-mode` `-ttl` `-idle` `-pair-ttl` `-name` `-v`，校验互斥与取值 |
 | `run.go` | `run` | 配对循环（含换码重试）→ 探测能力 → 构造 `Agent` → `Run` |
 | `pairing.go` | `pairLoop` | 生成码、显示、等撮合；未配对时每 `PairCodeTTL` 轮换重印（需求 8.1b） |
 | | `showPairCode` | 在终端醒目打印 `ABCD-EFGH`、有效期与接下来允许的操作 |
@@ -1553,8 +1486,11 @@ type Agent struct {
 CLI：
 
 ```
-tether-agent [-relay URL|token] [-policy readonly|confirm|auto] [-ttl 2h] [-idle 15m] [-name N] [-v]
+tether-agent [-relay URL|token] [-mode auto|gui|shell] [-ttl 2h] [-idle 15m] [-pair-ttl 5m] [-name N] [-v]
 ```
+
+> **已被 `multi-session-desktop` 取代（会话模式）**：新增 `-long`（bool，env `TETHER_LONG`）；`-ttl` / `-idle`
+> 仍校验为正数但在 `Long` 下不生效（见新 spec 需求 3.2 / 3.4）。上面的 CLI 行保留为历史记录。
 
 ---
 
@@ -1614,9 +1550,12 @@ tether version
 |---|---|---|
 | `TETHER_RELAY_URL` | 无（必填） | `wss://…` 或 `tether1:<region>:<apiId>` |
 | `TETHER_TRANSPORT` | `wss` | `wss` / `sqs`（后者需 `sqs` build tag） |
-| `TETHER_POLICY` | `auto` | agent 默认策略（2026-12-04 由 confirm 改为 auto） |
 | `TETHER_TTL` | `2h` | agent TTL |
 | `TETHER_IDLE_TIMEOUT` | `15m` | agent 空闲超时 |
+
+> **已被 `multi-session-desktop` 取代（会话模式）**：新增配置键 `TETHER_LONG`（默认关闭）；`TETHER_TTL` /
+> `TETHER_IDLE_TIMEOUT` 描述的是**临时会话**的时长上限，在长期模式下不生效（见新 spec 需求 3.2 / 3.3 / 3.4）。
+> 上表条目保留为历史记录。
 | `TETHER_TARGET` | 无 | CLI 默认靶机，按 harness 进程设置 |
 | `TETHER_CLIENT` | 无 | harness 标识，写入审计 |
 | `TETHER_HOME` | `~/.tether` | 数据根目录，测试用 |
@@ -1700,7 +1639,7 @@ Gatekeeper 拦截（需求 13.4）。
 
 | 层 | 范围 | 需要什么 |
 |---|---|---|
-| 单元 | `proto` `wire` `crypto` `caps` `shelldoc` `shell` `policy` `config` `daemon/naming` | 无网络、无 AWS、无 Docker |
+| 单元 | `proto` `wire` `crypto` `caps` `shelldoc` `shell` `config` `daemon/naming` | 无网络、无 AWS、无 Docker |
 | 中继单元 | `relay-lambda/handler` + `store` | DynamoDB Local（Docker），直接调 handler 函数 |
 | 集成（免费） | `daemon` + `agentcore` + `transport/stub` 全链路 | 仅本进程，可进 CI |
 | 集成（真实栈） | `sam deploy` 临时栈，跑完 `sam delete` | AWS 账号，带 `e2e` build tag |
@@ -1733,7 +1672,6 @@ CI 约定：Windows 专属与 Unix 专属测试用 `runtime.GOOS` 或构建标�
 | macOS | 自带 bash 是 3.2 | `Major` 上报 + `VersionNotes` 提示 | §5.4 |
 | Linux | 容器里只有 busybox/sh | 能力清单如实上报 `busybox` family | §5.3 |
 | 全平台 | 交互式命令挂住 | 关 stdin + 注入非交互环境 + 超时杀树；PTY 排 v2 | §6.3 |
-| 全平台 | `confirm` 无 tty 时静默失效 | 启动即报错退出，绝不降级 | §7.3 |
 | 中转 | DynamoDB TTL 不准时 | 鉴权窗口显式检查 `state`，不依赖 TTL | §8.2 |
 | 中转 | 漏配 `IntegrationResponse` 导致回包被丢 | 统一走 `PostToConnection` | §8.1 |
 
@@ -1745,11 +1683,11 @@ CI 约定：Windows 专属与 Unix 专属测试用 `runtime.GOOS` 或构建标�
 
 proto 移植 + `wire` 分片/保活/resume + `crypto` 配对与 AEAD + Lambda WS 中转栈 +
 `transport/wss` + `caps` 含 shell 方言识别 + `shelldoc` + `shell` 执行器（win/unix）+
-`policy` readonly/confirm + `tetherd` 会话池与寻址 + `tether` CLI + `SKILL.md` + 安装脚本。
+`tetherd` 会话池与寻址 + `tether` CLI + `SKILL.md` + 安装脚本。
 
 ### v1（tasks 13–19）
 
-完整 Noise 握手替换简化握手、`auto` 模式接入 `CheckDangerous`、Windows 进程树竞态消除、
+完整 Noise 握手替换简化握手、Windows 进程树竞态消除、
 macOS 签名公证、自建 `tether-relay`、`OUTBOX` 边界完善、harness 排他锁。
 
 ### v2（tasks 20–24）

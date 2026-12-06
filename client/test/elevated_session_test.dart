@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tether_desktop_gui/agent/models.dart';
 import 'package:tether_desktop_gui/agent/process_host.dart';
 import 'package:tether_desktop_gui/state/agent_controller.dart';
-import 'package:tether_desktop_gui/state/agent_sessions.dart';
 import 'package:tether_desktop_gui/state/state_mirror.dart';
 import 'package:tether_desktop_gui/theme.dart';
 import 'package:tether_desktop_gui/ui/config_view.dart';
@@ -34,9 +33,6 @@ class FakeHost extends ProcessHost {
   }
 
   @override
-  void writeKey(String key) {}
-
-  @override
   void kill() => killed = true;
 
   void emit(String line) => _lines.add(HostLine(line, false));
@@ -46,173 +42,175 @@ class FakeHost extends ProcessHost {
 
 void main() {
   late Directory home;
-  late FakeHost normalHost;
+  late FakeHost pipeHost;
   late FakeHost elevatedHost;
-  late AgentController normal;
-  late AgentController elevated;
-  late AgentSessions sessions;
+  late AgentController c;
 
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (call) async => null);
-    home = Directory.systemTemp.createTempSync('tether-elevated-test');
-    normalHost = FakeHost();
+    home = Directory.systemTemp.createTempSync('tether-privilege-test');
+    pipeHost = FakeHost();
     elevatedHost = FakeHost();
-    normal = AgentController(
-      host: normalHost,
+    c = AgentController(
+      host: pipeHost,
+      elevatedHost: elevatedHost,
       mirror: StateMirror(home.path),
       resolveBinary: () => 'fake/tether-agent',
     );
-    elevated = AgentController(
-      host: elevatedHost,
-      mirror: StateMirror(home.path, prefix: 'ui-elevated'),
-      resolveBinary: () => 'fake/tether-agent',
-      elevated: true,
-    );
-    sessions = AgentSessions(normal: normal, elevated: elevated);
-    normal.state.relay = 'ws://127.0.0.1:8091';
-    normal.state.policy = 'confirm';
-    normal.state.name = 'box';
+    c.state.relay = 'ws://127.0.0.1:8091';
+    c.state.name = 'box';
   });
 
   tearDown(() {
-    sessions.dispose();
-    normal.dispose();
-    elevated.dispose();
+    c.dispose();
     home.deleteSync(recursive: true);
   });
 
-  test('the elevated session copies the config, forces auto and takes the -admin label', () async {
-    sessions.setElevatedWanted(true);
-    await sessions.start();
+  test('admin privilege spawns the one session on the elevated host', () async {
+    c.state.privilege = 'admin';
+    await c.start();
 
-    expect(normalHost.args, contains('-confirm-stdio'));
-    expect(elevatedHost.args, containsAllInOrder(['-policy', 'auto']));
-    expect(elevatedHost.args, containsAllInOrder(['-name', 'box-admin']));
-    expect(elevatedHost.args, isNot(contains('-confirm-stdio')));
+    expect(pipeHost.args, isEmpty);
     expect(elevatedHost.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));
-    expect(elevated.state.elevated, isTrue);
-    expect(elevated.state.mode, normal.state.mode);
-    expect(elevated.state.pairTtlText, normal.state.pairTtlText);
+    expect(elevatedHost.args, containsAllInOrder(['-name', 'box']));
+    expect(elevatedHost.args, isNot(contains('-policy')));
+    expect(elevatedHost.args, isNot(contains('-confirm-stdio')));
+    expect(elevatedHost.args.join(' '), isNot(contains('-admin')));
+    expect(c.state.elevated, isTrue);
   });
 
-  test('without the switch only the normal session starts', () async {
-    await sessions.start();
+  test('current user privilege spawns on the piped host', () async {
+    expect(c.state.privilege, 'user');
+    await c.start();
 
-    expect(normalHost.args, isNotEmpty);
+    expect(pipeHost.args, isNotEmpty);
+    expect(pipeHost.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell']));
+    expect(pipeHost.args, isNot(contains('-policy')));
+    expect(pipeHost.args, isNot(contains('-confirm-stdio')));
     expect(elevatedHost.args, isEmpty);
-    expect(sessions.elevatedActive, isFalse);
-    expect(sessions.onElevatedTab, isFalse);
-    expect(sessions.current, same(normal));
+    expect(c.state.elevated, isFalse);
   });
 
-  test('a rejected relay keeps the elevated session from starting', () async {
-    normal.state.relay = 'http://nope';
-    sessions.setElevatedWanted(true);
-    await sessions.start();
+  test('an already elevated process needs no second prompt', () async {
+    c.state.elevated = true;
+    c.state.privilege = 'admin';
+    await c.start();
 
-    expect(normal.configError, isNotNull);
+    expect(pipeHost.args, isNotEmpty);
     expect(elevatedHost.args, isEmpty);
-    expect(sessions.showRun, isFalse);
+    expect(c.state.elevated, isTrue);
   });
 
-  test('the elevated tab only exists once the session is wanted', () {
-    sessions.selectTab(1);
-    expect(sessions.onElevatedTab, isFalse);
+  test('without an elevated host the admin choice falls back to the pipe', () async {
+    final plain = AgentController(
+      host: FakeHost(),
+      mirror: StateMirror(home.path),
+      resolveBinary: () => 'fake/tether-agent',
+    );
+    addTearDown(plain.dispose);
+    plain.state.relay = 'ws://127.0.0.1:8091';
+    plain.state.privilege = 'admin';
+    await plain.start();
 
-    sessions.setElevatedWanted(true);
-    sessions.selectTab(1);
-    expect(sessions.onElevatedTab, isTrue);
-    expect(sessions.current, same(elevated));
-
-    sessions.selectTab(0);
-    expect(sessions.current, same(normal));
+    expect(plain.state.status, SessionStatus.starting);
   });
 
-  test('stop stops both sessions and config is only reachable once nothing is live', () async {
-    sessions.setElevatedWanted(true);
-    await sessions.start();
+  test('a rejected relay never spawns on either host', () async {
+    c.state.relay = 'http://nope';
+    c.state.privilege = 'admin';
+    await c.start();
 
-    sessions.stop();
-    expect(normalHost.killed, isTrue);
+    expect(c.configError, isNotNull);
+    expect(pipeHost.args, isEmpty);
+    expect(elevatedHost.args, isEmpty);
+    expect(c.state.status, SessionStatus.config);
+  });
+
+  test('stop kills the host that actually runs the session', () async {
+    c.state.privilege = 'admin';
+    await c.start();
+
+    c.stop();
     expect(elevatedHost.killed, isTrue);
+    expect(pipeHost.killed, isFalse);
 
-    sessions.backToConfig();
-    expect(sessions.showRun, isTrue);
-
-    normalHost.exitWith(0);
     elevatedHost.exitWith(0);
     await Future<void>.delayed(Duration.zero);
-    expect(normal.state.status, SessionStatus.stopped);
-    expect(elevated.state.status, SessionStatus.stopped);
-
-    sessions.backToConfig();
-    expect(sessions.showRun, isFalse);
+    expect(c.state.status, SessionStatus.stopped);
   });
 
-  test('the prefixed mirror keeps the two sessions apart', () async {
-    sessions.setElevatedWanted(true);
-    await sessions.start();
-    normalHost.emit('  PAIR CODE:  ABCD-1234');
+  test('only ui-state.json is mirrored, and it carries the privilege', () async {
+    c.state.privilege = 'admin';
+    await c.start();
+    elevatedHost.emit('  PAIR CODE:  ABCD-1234');
     await Future<void>.delayed(Duration.zero);
 
-    expect(File('${home.path}/ui-state.json').readAsStringSync(), contains('ABCD-1234'));
-    final elevatedState = File('${home.path}/ui-elevated-state.json').readAsStringSync();
-    expect(elevatedState, contains('"elevated": true'));
-    expect(elevatedState, isNot(contains('ABCD-1234')));
+    final state = File('${home.path}/ui-state.json').readAsStringSync();
+    expect(state, contains('ABCD-1234'));
+    expect(state, contains('"privilege": "admin"'));
+    expect(state, isNot(contains('"policy"')));
+    expect(state, isNot(contains('confirmPending')));
+    expect(File('${home.path}/ui-elevated-state.json').existsSync(), isFalse);
+    expect(File('${home.path}/ui-elevated-comm.log').existsSync(), isFalse);
   });
 
-  testWidgets('config view shows the privilege and the elevated switch', (tester) async {
+  testWidgets('config view offers the two privilege choices', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1100, 720));
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(),
-      home: Scaffold(body: ConfigView(sessions: sessions)),
+      home: Scaffold(body: ConfigView(controller: c)),
     ));
     await tester.pump();
 
-    expect(find.byKey(const Key('privilege-label')), findsOneWidget);
-    expect(find.text('普通用户'), findsOneWidget);
-    expect(find.byKey(const Key('elevated-toggle')), findsOneWidget);
-    expect(find.textContaining('固定 auto 策略'), findsNothing);
-
-    await tester.tap(find.byKey(const Key('elevated-toggle')));
-    await tester.pump();
-    expect(sessions.elevatedWanted, isTrue);
-    expect(find.textContaining('固定 auto 策略'), findsOneWidget);
-    expect(find.textContaining('stdin 管道'), findsOneWidget);
-  });
-
-  testWidgets('an already elevated process gets no switch', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1100, 720));
-    normal.state.elevated = true;
-    await tester.pumpWidget(MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(body: ConfigView(sessions: sessions)),
-    ));
-    await tester.pump();
-
-    expect(find.text('管理员 / root'), findsOneWidget);
+    expect(find.byKey(const Key('privilege-user')), findsOneWidget);
+    expect(find.byKey(const Key('privilege-admin')), findsOneWidget);
+    expect(find.text('当前用户'), findsOneWidget);
+    expect(find.text('管理员'), findsOneWidget);
+    expect(find.text('以当前用户权限运行'), findsOneWidget);
+    expect(find.text('以管理员权限运行，需系统授权'), findsOneWidget);
     expect(find.byKey(const Key('elevated-toggle')), findsNothing);
+    expect(find.byKey(const Key('policy-auto')), findsNothing);
+    expect(find.textContaining('全部放行'), findsNothing);
+    expect(c.state.privilege, 'user');
+
+    await tester.tap(find.byKey(const Key('privilege-admin')));
+    await tester.pump();
+    expect(c.state.privilege, 'admin');
+
+    await tester.tap(find.byKey(const Key('privilege-user')));
+    await tester.pump();
+    expect(c.state.privilege, 'user');
   });
 
-  testWidgets('run view switches between the normal and the elevated session', (tester) async {
+  testWidgets('the two privilege cards match the mode cards', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1100, 720));
-    sessions.setElevatedWanted(true);
-    await sessions.start();
-
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(),
-      home: Scaffold(body: RunView(sessions: sessions)),
+      home: Scaffold(body: ConfigView(controller: c)),
     ));
     await tester.pump();
 
-    expect(find.byKey(const Key('tab-normal')), findsOneWidget);
-    expect(find.byKey(const Key('tab-elevated')), findsOneWidget);
-    expect(find.text('权限 普通用户'), findsOneWidget);
+    Size sizeOf(Key k) => tester.getSize(find.byKey(k));
+    expect(sizeOf(const Key('privilege-user')).width, sizeOf(const Key('mode-shell')).width);
+    expect(sizeOf(const Key('privilege-admin')).width, sizeOf(const Key('mode-gui')).width);
+    expect(sizeOf(const Key('privilege-user')).height, sizeOf(const Key('mode-shell')).height);
+  });
 
-    await tester.tap(find.byKey(const Key('tab-elevated')));
+  testWidgets('run view has no session tabs', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 720));
+    c.state.privilege = 'admin';
+    await c.start();
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      home: Scaffold(body: RunView(controller: c)),
+    ));
     await tester.pump();
-    expect(sessions.onElevatedTab, isTrue);
+
+    expect(find.byKey(const Key('tab-normal')), findsNothing);
+    expect(find.byKey(const Key('tab-elevated')), findsNothing);
+    expect(find.byKey(const Key('confirm-bar')), findsNothing);
     expect(find.text('权限 管理员/root'), findsOneWidget);
   });
 }
