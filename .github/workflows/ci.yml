@@ -15,3 +15,25 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./... -count=1
+
+  # Tether Desktop (Flutter) checks. windows-latest on purpose: the client
+  # suite was verified on Windows only, and several tests branch on
+  # Platform.isWindows.
+  client:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+      # pubspec declares assets/bin/<os>/ as asset directories, but they are
+      # gitignored (release builds fill them via infra/build-desktop.sh).
+      - run: mkdir -p assets/bin/windows assets/bin/macos assets/bin/linux
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
