@@ -116,6 +116,10 @@ tether-control screen --target lab --level 2 --o zoom.png    # 看不清时分�
 tether-control disconnect --target lab
 ```
 
+**选靶句柄**：`--target` 接受 `connect --name` 的别名或 sid 前 8 位。别名不会占用别的会话的 sid 句柄
+（撞上时自动改名，以 `connect` 回显的最终别名为准）；若别名与另一条会话的 sid 句柄相同，`--target`
+报 exit 4 歧义并列出候选，不会静默挑一条。细则见 SKILL §5。
+
 **子命令帮助**：`tether-control <子命令> -h`（或 `-help` / `--help`）只打印该子命令的 flag 清单并以
 **exit 0** 退出，**绝不执行命令本身**——`doctor -h` 不跑自检、`daemon-stop -h` 不停 daemon、
 `daemon -h` 不起 daemon，其余子命令也不连 daemon。`exec` / `input` 的 `--` 之后的 `-h` 属于远端命令

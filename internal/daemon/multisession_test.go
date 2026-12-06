@@ -403,3 +403,49 @@ func TestSessionInfoJSONShape(t *testing.T) {
 		t.Fatalf("ttl_left_sec = %v", m["ttl_left_sec"])
 	}
 }
+
+// TestAliasNeverShadowsSidHandle: a session explicitly named after another
+// session's sid handle must be renamed, so the sid handle keeps working
+// (requirements: sid 的前 HandleLen 位 SHALL 始终可作备用句柄).
+func TestAliasNeverShadowsSidHandle(t *testing.T) {
+	p := NewPool()
+	if _, err := p.Add(newTestSession("prod", "abcd1234efgh5678")); err != nil {
+		t.Fatal(err)
+	}
+	name, err := p.Add(newTestSession("abcd1234", "ffff0000aaaa1111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name == "abcd1234" {
+		t.Fatalf("alias shadowed prod's sid handle: %q", name)
+	}
+	if s, err := p.Resolve("abcd1234"); err != nil || s.name != "prod" {
+		t.Fatalf("sid handle must still resolve to prod: %v", err)
+	}
+	if s, err := p.Resolve(name); err != nil || s.name != name {
+		t.Fatalf("renamed alias must resolve: %v", err)
+	}
+}
+
+// TestAliasSidCollisionIsAmbiguous: when an alias already exists and a later
+// session's sid happens to start with it, neither handle may be picked
+// silently — the target is ambiguous.
+func TestAliasSidCollisionIsAmbiguous(t *testing.T) {
+	p := NewPool()
+	if _, err := p.Add(newTestSession("abcd1234", "ffff0000aaaa1111")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Add(newTestSession("prod", "abcd1234efgh5678")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Resolve("abcd1234"); !errors.Is(err, ErrAmbiguousTarget) {
+		t.Fatalf("alias/sid-handle collision must be ambiguous, got %v", err)
+	}
+	// Each session is still reachable by its own unambiguous handle.
+	if s, err := p.Resolve("prod"); err != nil || s.name != "prod" {
+		t.Fatalf("prod alias must resolve: %v", err)
+	}
+	if s, err := p.Resolve("ffff0000"); err != nil || s.name != "abcd1234" {
+		t.Fatalf("other sid handle must resolve: %v", err)
+	}
+}

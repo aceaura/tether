@@ -31,15 +31,30 @@ func DeriveName(hostname string) string {
 	return s
 }
 
-// Uniquify appends -2, -3, … until the name is not taken.
+// Uniquify appends -2, -3, … until the name is not taken. A generated name
+// never exceeds NameMaxLen: the base is trimmed to make room for the suffix.
 func Uniquify(base string, taken map[string]bool) string {
 	if !taken[base] {
 		return base
 	}
 	for i := 2; ; i++ {
-		cand := base + "-" + strconv.Itoa(i)
+		suffix := "-" + strconv.Itoa(i)
+		stem := base
+		if room := NameMaxLen - len(suffix); len(stem) > room {
+			stem = strings.TrimRight(stem[:room], "-")
+		}
+		cand := stem + suffix
 		if !taken[cand] {
 			return cand
 		}
 	}
+}
+
+// sidHandle is a session's fallback handle: the first HandleLen chars of its
+// sid (requirements: sid 的前 HandleLen 位 SHALL 始终可作备用句柄).
+func sidHandle(sid string) string {
+	if len(sid) > HandleLen {
+		return sid[:HandleLen]
+	}
+	return sid
 }

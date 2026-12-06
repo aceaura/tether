@@ -188,7 +188,10 @@ tether-control exec -- echo hello
 - **多于一个会话且用户未指明目标时，必须向用户确认操作哪台，不得自行挑选。**
 - target 解析优先级：`--target` > `TETHER_TARGET` 环境变量 > 唯一会话。
 - 歧义 → exit 4 并列出候选；把候选**原样**给用户选。
-- `--target` 接受会话别名（connect 的 `--name`）或 sid 句柄。
+- `--target` 接受会话别名（connect 的 `--name`）或 sid 句柄（sid 前 8 位）。
+- 别名**不会**占用别的会话的 sid 句柄：`connect --name` 撞上池里已有会话的 sid 前 8 位时会被自动改名
+  （`connect` 回显的才是最终别名，以它为准）；若别名与另一条会话的 sid 句柄仍然相同（sid 后到），
+  `--target` 报 exit 4 歧义并列出两条候选——**不得**自行挑一条。
 - 池里可能留着**失效会话**（`invalid=true`，§4.1）：它仍在列表里但不可用，选靶前先剔除，别把它当候选给用户。
 
 ## 6. 读环境（首次 exec 之前）

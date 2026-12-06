@@ -50,13 +50,18 @@ func NewPool() *Pool {
 }
 
 // Add assigns a unique alias to s and inserts it into the pool, returning the
-// final name (design §9.4). The base name comes from s.name.
+// final name (design §9.4). The base name comes from s.name. Existing sid
+// handles count as taken, so a new alias can never shadow the fallback handle
+// of a session already in the pool.
 func (p *Pool) Add(s *Session) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	taken := make(map[string]bool, len(p.sessions))
-	for n := range p.sessions {
+	taken := make(map[string]bool, len(p.sessions)*2)
+	for n, existing := range p.sessions {
 		taken[n] = true
+		if h := sidHandle(existing.sid); h != "" {
+			taken[h] = true
+		}
 	}
 	base := s.name
 	if base == "" {
@@ -72,6 +77,10 @@ func (p *Pool) Add(s *Session) (string, error) {
 // An empty target resolves the sole session, or fails with ErrNoSession (empty
 // pool) / ErrAmbiguousTarget (several). The CLI applies the --target >
 // TETHER_TARGET > unique-session priority before calling this.
+//
+// An alias wins over a sid handle, except when the same string is also the sid
+// handle of a DIFFERENT session: then neither may be picked silently, because
+// the sid handle would stop working and the wrong machine could be targeted.
 func (p *Pool) Resolve(target string) (*Session, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -86,14 +95,24 @@ func (p *Pool) Resolve(target string) (*Session, error) {
 		}
 		return nil, ambiguous(p.names())
 	}
-	if s, ok := p.sessions[target]; ok {
-		return s, nil
-	}
+	alias, isAlias := p.sessions[target]
 	var matches []*Session
 	for _, s := range p.sessions {
 		if strings.HasPrefix(s.sid, target) {
 			matches = append(matches, s)
 		}
+	}
+	if isAlias {
+		var clash []string
+		for _, s := range matches {
+			if s != alias {
+				clash = append(clash, s.name)
+			}
+		}
+		if len(clash) > 0 {
+			return nil, ambiguous(append(clash, alias.name))
+		}
+		return alias, nil
 	}
 	switch len(matches) {
 	case 0:

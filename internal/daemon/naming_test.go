@@ -37,3 +37,15 @@ func TestUniquify(t *testing.T) {
 		t.Fatalf("got %q, want fresh", got)
 	}
 }
+
+func TestUniquifyStaysWithinNameMaxLen(t *testing.T) {
+	base := strings.Repeat("a", NameMaxLen)
+	taken := map[string]bool{base: true}
+	got := Uniquify(base, taken)
+	if got == base {
+		t.Fatalf("taken base must be renamed, got %q", got)
+	}
+	if len(got) > NameMaxLen {
+		t.Fatalf("generated alias %q is %d chars, over NameMaxLen %d", got, len(got), NameMaxLen)
+	}
+}
