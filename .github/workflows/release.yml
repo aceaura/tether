@@ -82,7 +82,7 @@ jobs:
       # Optional: without a key (or an Apple ID + app password) the build still
       # succeeds and ships TetherDesktop-*-macos-*-unsigned.dmg (requirement 7.2).
       - name: Materialize App Store Connect API key
-        if: ${{ secrets.APPLE_API_KEY_BASE64 != '' }}
+        if: ${{ env.APPLE_API_KEY_BASE64 != '' }}
         env:
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
         run: |
