@@ -48,8 +48,11 @@ type binaryLoc struct {
 func runWhich(_ context.Context, args []string) int {
 	fs := flag.NewFlagSet("which", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "emit JSON")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	if len(fs.Args()) != 0 {
 		fmt.Fprintln(os.Stderr, "usage: tether-control which [--json]")

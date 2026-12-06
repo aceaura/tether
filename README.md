@@ -116,6 +116,11 @@ tether-control screen --target lab --level 2 --o zoom.png    # 看不清时分�
 tether-control disconnect --target lab
 ```
 
+**子命令帮助**：`tether-control <子命令> -h`（或 `-help` / `--help`）只打印该子命令的 flag 清单并以
+**exit 0** 退出，**绝不执行命令本身**——`doctor -h` 不跑自检、`daemon-stop -h` 不停 daemon、
+`daemon -h` 不起 daemon，其余子命令也不连 daemon。`exec` / `input` 的 `--` 之后的 `-h` 属于远端命令
+（`exec -- -h` 是在远端跑帮助），未知 flag 仍是 exit 2。
+
 键鼠与截屏的平台支持：Windows 原生 API；macOS 需辅助功能/屏幕录制授权；Linux 仅 X11
 （xdotool + scrot 等候选工具），Wayland 不支持。
 

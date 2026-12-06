@@ -27,8 +27,11 @@ func runInfo(ctx context.Context, args []string) int {
 	target := fs.String("target", "", "session alias or sid handle")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	shells := fs.Bool("shells", false, "only the shell table and dialect hints")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	c, ec := ensureClient(ctx)
 	if ec != ExitOK {

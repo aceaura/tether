@@ -25,6 +25,13 @@ func callInput(ctx context.Context, c *daemon.Client, params map[string]any, out
 }
 
 func runInput(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("input", flag.ContinueOnError)
+	target := fs.String("target", "", "session alias or sid handle")
+	purpose := fs.String("purpose", "", "what this input is for, in plain words (shown in both logs instead of the raw events)")
+	asJSON := fs.Bool("json", false, "print result as JSON")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	sep := -1
 	for i, a := range args {
 		if a == "--" {
@@ -36,12 +43,8 @@ func runInput(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: tether-control input [flags] -- <event...>  (the -- separator is required)")
 		return ExitUsage
 	}
-	fs := flag.NewFlagSet("input", flag.ContinueOnError)
-	target := fs.String("target", "", "session alias or sid handle")
-	purpose := fs.String("purpose", "", "what this input is for, in plain words (shown in both logs instead of the raw events)")
-	asJSON := fs.Bool("json", false, "print result as JSON")
 	if err := fs.Parse(args[:sep]); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	tokens := args[sep+1:]
 	if len(tokens) == 0 {

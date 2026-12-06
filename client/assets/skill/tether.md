@@ -156,6 +156,11 @@ tether-control exec -- echo hello
 **`exec` 的 `--` 分隔符是强制的**：它把本地 flag 与远端命令隔开，
 避免远端命令的前导 `-` 被当成本地 flag。缺 `--` → exit 2。
 
+**任何子命令都支持 `-h` / `-help` / `--help`**：打印该子命令的 flag 清单并以 **exit 0** 退出，
+**绝不执行命令本身**——`doctor -h` 不跑自检、`daemon-stop -h` 不停 daemon、`daemon -h` 不起 daemon、
+其余子命令也不连 daemon。`--` 之后的 `-h` 属于远端命令（`exec -- -h` 是在远端跑帮助），不算本地帮助；
+未知 flag 仍是 exit 2。
+
 ### 4.1 `ls --json` 字段与失效会话
 
 `ls --json` 输出**仍是数组**（每条一个会话对象），每条会话新增：
@@ -267,6 +272,7 @@ flag：`--target`、`--shell`、`--cwd <远端工作目录>`、`--timeout <秒>`
 | 码 | 含义 | 下一步 |
 |---|---|---|
 | 0 | 成功 | — |
+| 0 | `-h`/`-help`/`--help` 帮助：只打印 flag 清单，不执行任何动作 | 需要自检/执行就去掉 `-h` 真跑 |
 | 远端码 | 远端命令非零退出码原样透传 | 分析 `[stderr]` |
 | 2 | 用法错误 | 检查参数（常见：缺 `--`） |
 | 3 | 会话池为空 | 让用户远端起 agent，`tether-control connect <code>` |
@@ -451,6 +457,7 @@ Windows 管理员 PowerShell 仍是同一用户目录，已在 `~/.tether/config
 | 反模式 | 后果 | 正确做法 |
 |---|---|---|
 | `tether-control exec echo hi`（缺 `--`） | exit 2 用法错误 | `tether-control exec -- echo hi` |
+| 把 `<子命令> -h` 当成"顺便跑一下" | 只打印 flag 并 exit 0，**不执行**（`doctor -h` 不自检、`daemon-stop -h` 不停 daemon） | 要自检就真跑 `tether-control doctor` |
 | `connect <码>` 不给 relay | exit 6 配置错误 | 加 `--relay` 或设 `TETHER_RELAY_URL` |
 | 假定远端是 bash | 语法错/命令变形 | 先 `info --shells`，按 family 写 |
 | 多层嵌套双引号 | 内层引号被剥、命令变形 | 单层引号 / here-string / heredoc / 落文件 |

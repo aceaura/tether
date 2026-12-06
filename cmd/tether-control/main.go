@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -71,7 +72,7 @@ func run(args []string) int {
 	case "daemon":
 		return runDaemon(args[1:])
 	case "daemon-stop":
-		return runDaemonStop(ctx)
+		return runDaemonStop(ctx, args[1:])
 	case "version":
 		fmt.Println(version.Version)
 		return ExitOK
@@ -105,6 +106,33 @@ usage:
   tether-control daemon-stop
   tether-control version
 `)
+}
+
+// helpRequested reports whether args ask for help (-h / -help / --help) before
+// any "--" separator. It prints fs's usage so the caller returns ExitOK without
+// doing any work: a help request must never run the subcommand (doctor -h used
+// to run the whole self-check, daemon-stop -h would have stopped the daemon).
+func helpRequested(fs *flag.FlagSet, args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "-h" || a == "-help" || a == "--help" {
+			fs.Usage()
+			return true
+		}
+	}
+	return false
+}
+
+// flagParseExit maps a flag parse failure to an exit code. flag.ErrHelp has
+// already printed the usage, so a help request is a success; anything else is a
+// usage error.
+func flagParseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return ExitOK
+	}
+	return ExitUsage
 }
 
 // exitCodeForError maps an RPC/transport error to a reserved exit code.
@@ -148,8 +176,9 @@ func execExitCode(r proto.Result, err error) int {
 }
 
 // ensureClient connects to (or launches) the daemon, returning a client and an
-// exit code (0 on success).
-func ensureClient(ctx context.Context) (*daemon.Client, int) {
+// exit code (0 on success). It is a var so tests can assert that a help request
+// never reaches the daemon.
+var ensureClient = func(ctx context.Context) (*daemon.Client, int) {
 	c, err := daemon.Ensure(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tether-control:", err)
@@ -222,6 +251,13 @@ func parentName() string {
 
 // runDaemon runs the daemon in the foreground for debugging (design §11).
 func runDaemon(args []string) int {
+	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := daemon.Run(ctx, daemon.Options{}); err != nil {
@@ -232,7 +268,14 @@ func runDaemon(args []string) int {
 }
 
 // runDaemonStop asks the running daemon to shut down.
-func runDaemonStop(ctx context.Context) int {
+func runDaemonStop(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("daemon-stop", flag.ContinueOnError)
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
 	c, code := ensureClient(ctx)
 	if code != ExitOK {
 		return code

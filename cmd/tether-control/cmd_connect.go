@@ -15,11 +15,14 @@ func runConnect(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
 	name := fs.String("name", "", "local alias for the session")
 	relay := fs.String("relay", "", "relay URL or tether1 token (overrides config)")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	// Spec syntax puts <code> before the flags (design §11); Go's flag
 	// package stops parsing at the first positional, so hoist it out first.
 	rawCode, flagArgs, extra := hoistConnectCode(args)
 	if err := fs.Parse(flagArgs); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	if rawCode == "" || extra || len(fs.Args()) != 0 {
 		fmt.Fprintln(os.Stderr, "usage: tether-control connect <code> [--name N] [--relay URL]")

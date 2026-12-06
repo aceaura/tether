@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,8 +16,20 @@ import (
 )
 
 // runDoctor performs the eight diagnostic checks of requirement 12.2, printing
-// OK/FAIL with a concrete reason for each.
-func runDoctor(ctx context.Context, _ []string) int {
+// OK/FAIL with a concrete reason for each. A help request prints the usage and
+// exits 0 without running any check.
+func runDoctor(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: tether-control doctor")
+		return ExitUsage
+	}
 	failures := 0
 	check := func(name string, ok bool, detail string) {
 		status := "OK"

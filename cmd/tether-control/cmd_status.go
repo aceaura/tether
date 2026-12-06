@@ -13,8 +13,11 @@ import (
 func runStatus(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	c, ec := ensureClient(ctx)
 	if ec != ExitOK {

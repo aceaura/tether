@@ -16,8 +16,11 @@ func runRelease(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("release", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
 	token := fs.String("token", "", "hold token (holder may omit)")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	c, ec := ensureClient(ctx)
 	if ec != ExitOK {

@@ -13,6 +13,15 @@ import (
 )
 
 func runExec(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
+	target := fs.String("target", "", "session alias or sid handle")
+	shell := fs.String("shell", "", "remote shell name (see tether-control info --shells)")
+	cwd := fs.String("cwd", "", "remote working directory")
+	timeout := fs.Int("timeout", 0, "command timeout in seconds")
+	noWait := fs.Bool("no-wait", false, "fail immediately if the session is busy")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	// The command part MUST be separated by "--" so leading-dash remote
 	// commands are not parsed as local flags (design §11).
 	sep := -1
@@ -26,14 +35,8 @@ func runExec(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: tether-control exec [flags] -- <cmd...>  (the -- separator is required)")
 		return ExitUsage
 	}
-	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
-	target := fs.String("target", "", "session alias or sid handle")
-	shell := fs.String("shell", "", "remote shell name (see tether-control info --shells)")
-	cwd := fs.String("cwd", "", "remote working directory")
-	timeout := fs.Int("timeout", 0, "command timeout in seconds")
-	noWait := fs.Bool("no-wait", false, "fail immediately if the session is busy")
 	if err := fs.Parse(args[:sep]); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	cmdParts := args[sep+1:]
 	if len(cmdParts) == 0 {

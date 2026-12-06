@@ -14,8 +14,11 @@ func runDisconnect(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("disconnect", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
 	all := fs.Bool("all", false, "close every session")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	c, ec := ensureClient(ctx)
 	if ec != ExitOK {

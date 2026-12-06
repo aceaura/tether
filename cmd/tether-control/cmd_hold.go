@@ -15,8 +15,11 @@ func runHold(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
 	target := fs.String("target", "", "session alias or sid handle")
 	ttl := fs.Duration("ttl", daemon.HoldDefaultTTL, "hold duration (truncated to the daemon max)")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	c, ec := ensureClient(ctx)
 	if ec != ExitOK {

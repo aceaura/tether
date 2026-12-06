@@ -42,8 +42,11 @@ func runScreen(ctx context.Context, args []string) int {
 	level := fs.Int("level", 0, "quality level 0..3 (higher = larger, max 4MiB)")
 	out := fs.String("o", "", "output PNG path (default tether-screen-<unixts>.png)")
 	asJSON := fs.Bool("json", false, "print metadata as JSON")
+	if helpRequested(fs, args) {
+		return ExitOK
+	}
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		return flagParseExit(err)
 	}
 	if *level < 0 || *level > proto.MaxScreenLevel {
 		fmt.Fprintf(os.Stderr, "tether-control screen: -level must be 0..%d\n", proto.MaxScreenLevel)
