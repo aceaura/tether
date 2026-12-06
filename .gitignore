@@ -8,6 +8,8 @@
 .tether/
 *.log
 tether-secret
+# `tether-control screen` writes its default PNG into the current directory
+/tether-screen-*.png
 
 # local planning artifacts
 .kiro/
