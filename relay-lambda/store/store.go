@@ -19,7 +19,14 @@ import (
 // Named constants from the relay.* rows of the contract table in
 // requirements.md. Values are fixed; do not scatter literals.
 const (
-	ConnAuthWindow    = 10 * time.Second // window to present pair/resume after $connect
+	ConnAuthWindow = 10 * time.Second // window to present pair/resume after $connect
+	// ConnByeGrace keeps an authed CONN# record readable this long after
+	// $disconnect. API Gateway can deliver the $disconnect event before a bye
+	// frame the endpoint already sent; deleting the record first turned that
+	// bye into err{unauthenticated} and left a short-lived session's agent
+	// running until its TTL. GetConn enforces exp, so the record stops
+	// resolving on its own (D-18).
+	ConnByeGrace      = 15 * time.Second
 	PairMaxAttempts   = 5                // failed claims allowed per pair_hash
 	IPMaxPairAttempts = 10               // pair attempts per source IP per IPRateWindow
 	IPRateWindow      = 10 * time.Minute // window for per-IP rate limiting

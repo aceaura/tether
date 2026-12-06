@@ -184,3 +184,33 @@ func (s *Store) DeleteConn(ctx context.Context, connID string) error {
 	}
 	return nil
 }
+
+// LingerConn keeps an existing connection record readable for ttl instead of
+// deleting it, so a frame the endpoint sent before the socket closed can still
+// be processed after $disconnect (see ConnByeGrace). A missing record is not an
+// error: there is nothing left to linger.
+func (s *Store) LingerConn(ctx context.Context, connID string, ttl time.Duration) error {
+	_, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: ConnPK(connID)},
+			"sk": &types.AttributeValueMemberS{Value: skMeta},
+		},
+		UpdateExpression:    aws.String("SET #exp = :exp"),
+		ConditionExpression: aws.String("attribute_exists(pk)"),
+		ExpressionAttributeNames: map[string]string{
+			"#exp": "exp",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":exp": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", s.now().Add(ttl).Unix())},
+		},
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: linger conn: %w", err)
+	}
+	return nil
+}

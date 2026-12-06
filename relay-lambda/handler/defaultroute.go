@@ -462,6 +462,10 @@ func onBye(ctx context.Context, s *relay.Store, c Caller, f wire.Frame) error {
 		}
 		return err
 	}
+	if ci.Sid == "" {
+		// Never paired: there is no session to close, the connection is done.
+		return s.DeleteConn(ctx, c.ConnID)
+	}
 	si, err := s.GetSession(ctx, ci.Sid)
 	if err != nil && !errors.Is(err, relay.ErrNoSession) {
 		return err

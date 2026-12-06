@@ -235,9 +235,30 @@ func (s *Store) RebindConn(ctx context.Context, sid, role, connID, oldTicketHash
 // session with one end still attached keeps its lease so the detached side
 // can resume, and short-lived sessions are left byte-for-byte unchanged.
 func (s *Store) MarkDetached(ctx context.Context, sid, role string) error {
+	return s.markDetached(ctx, sid, role, "")
+}
+
+// MarkDetachedConn is MarkDetached restricted to the connection still bound to
+// the role. A $disconnect for a connection the role has already resumed away
+// from (or a retried event for an old connection) must not detach the live
+// side.
+func (s *Store) MarkDetachedConn(ctx context.Context, sid, role, connID string) error {
+	return s.markDetached(ctx, sid, role, connID)
+}
+
+func (s *Store) markDetached(ctx context.Context, sid, role, connID string) error {
 	connAttr, _, detached, err := roleAttrs(role)
 	if err != nil {
 		return err
+	}
+	cond := "attribute_exists(pk)"
+	vals := map[string]types.AttributeValue{
+		":empty":    &types.AttributeValueMemberS{Value: ""},
+		":detached": &types.AttributeValueMemberS{Value: detached},
+	}
+	if connID != "" {
+		cond += " AND #conn = :bound"
+		vals[":bound"] = &types.AttributeValueMemberS{Value: connID}
 	}
 	out, err := s.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(s.table),
@@ -246,16 +267,13 @@ func (s *Store) MarkDetached(ctx context.Context, sid, role string) error {
 			"sk": &types.AttributeValueMemberS{Value: skMeta},
 		},
 		UpdateExpression:    aws.String("SET #conn = :empty, #state = :detached"),
-		ConditionExpression: aws.String("attribute_exists(pk)"),
+		ConditionExpression: aws.String(cond),
 		ExpressionAttributeNames: map[string]string{
 			"#conn":  connAttr,
 			"#state": "state",
 		},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":empty":    &types.AttributeValueMemberS{Value: ""},
-			":detached": &types.AttributeValueMemberS{Value: detached},
-		},
-		ReturnValues: types.ReturnValueAllNew,
+		ExpressionAttributeValues: vals,
+		ReturnValues:              types.ReturnValueAllNew,
 	})
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {

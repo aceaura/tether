@@ -1035,7 +1035,7 @@ STOP
 | 路由 | 处理函数 | 职责 |
 |---|---|---|
 | `$connect` | `handleConnect` | 建一条 `CONN#` 待鉴权记录，返回 200。**不能向该连接投递消息**——连接此刻尚未就绪 |
-| `$disconnect` | `handleDisconnect` | 清 `CONN#`，把会话里对应一端标记 detached，保留 `SESS#` 以支持 resume |
+| `$disconnect` | `handleDisconnect` | 把会话里对应一端标记 detached（仅当该连接仍是该角色绑定的连接），保留 `SESS#` 以支持 resume；`authed` 连接的 `CONN#` 保留 `ConnByeGrace` 以便在途 `bye` 仍能关会话，其余状态清 `CONN#` |
 | `$default` | `handleDefault` | 唯一数据面入口，按 `Frame.T` 分流 |
 
 `RouteSelectionExpression` 设为 `"$request.body.action"`。我们的帧**从不包含 `action`
@@ -1064,7 +1064,7 @@ STOP
 > 任一方 `bye` 立即回收会话记录与 outbox。自托管 `tether-relay` 与 `relay-lambda` 实现一致的长期语义
 > （见新 spec 需求 4.2 / 4.3 / 4.4 / 4.6 / 4.7）。
 | 暂存分片 | `SESS#<sid>` | `OUTBOX#<role>#<ts_ms:013d>#<mid>#<seq:06d>` | `frame`(S, 完整帧 JSON) | `now + OutboxTTL` |
-| 连接 | `CONN#<connId>` | `META` | `sid` `role` `state`(new/pending/authed) `pair_hash` | 建连时 `now + ConnAuthWindow`；鉴权后续期到会话 exp |
+| 连接 | `CONN#<connId>` | `META` | `sid` `role` `state`(new/pending/authed) `pair_hash` | 建连时 `now + ConnAuthWindow`；鉴权后续期到会话 exp；`$disconnect` 后 `authed` 记录再保留 `ConnByeGrace` |
 | 限流 | `RL#<sourceIp>` | `PAIR` / `HELLO` | `attempts`(N) | `now + IPRateWindow` |
 
 `state` 取值：`pairing` `active` `agent_detached` `client_detached` `closed`。
@@ -1096,11 +1096,13 @@ STOP
 | | `(*Store).GetSession` | `func (s *Store) GetSession(ctx, sid string) (SessionItem, error)` | 读会话；不存在返回 `ErrNoSession` |
 | | `(*Store).RebindConn` | `func (s *Store) RebindConn(ctx, sid, role, connID, newTicketHash string) error` | `resume` 时换连接 id 与票据哈希，条件为旧票据哈希匹配 |
 | | `(*Store).MarkDetached` | `func (s *Store) MarkDetached(ctx, sid, role string) error` | `$disconnect` 时清该角色连接并置 state |
+| | `(*Store).MarkDetachedConn` | `func (s *Store) MarkDetachedConn(ctx, sid, role, connID string) error` | 同上，但条件为该角色当前绑定的连接仍是 `connID`——迟到的 `$disconnect` 不得摘掉已 resume 到新连接的一端 |
 | | `(*Store).CloseSession` | `func (s *Store) CloseSession(ctx, sid string) error` | 删会话与其全部暂存分片；幂等——重复执行不报错、只触碰 `SESS#<sid>` 分区（容忍 not-found） |
 | `conn.go` | `(*Store).PutConn` | `func (s *Store) PutConn(ctx, connID string, ttl time.Duration) error` | `$connect` 建待鉴权连接记录 |
 | | `(*Store).GetConn` | `func (s *Store) GetConn(ctx, connID string) (ConnItem, error)` | `$default` 的第一步，拿连接状态 |
 | | `(*Store).AuthConn` | `func (s *Store) AuthConn(ctx, connID, sid, role string, exp int64) error` | 置 `state=authed` 并续期 |
 | | `(*Store).DeleteConn` | `func (s *Store) DeleteConn(ctx, connID string) error` | `$disconnect` 清理 |
+| | `(*Store).LingerConn` | `func (s *Store) LingerConn(ctx, connID string, ttl time.Duration) error` | `$disconnect` 后把 `authed` 连接记录续到 `now+ttl`（`ConnByeGrace`）而不删除，让 API Gateway 晚于 `$disconnect` 投递的在途 `bye` 仍能找到连接并关会话；`GetConn` 按 `exp` 显式判定，记录自行失效 |
 | `outbox.go` | `(*Store).Enqueue` | `func (s *Store) Enqueue(ctx, sid, role string, f wire.Frame) error` | 对端不可达时暂存一帧；超 `OutboxMaxItems` 跨角色丢弃最旧并记日志（§8.2 溢出降级） |
 | | `(*Store).Drain` | `func (s *Store) Drain(ctx, sid, role string) ([]wire.Frame, []string, error)` | 按序取出该角色的全部暂存帧，连同排序键供精确删除；部分投递失败时未投递分片留在 `OUTBOX` 可重投 |
 | | `(*Store).DeleteDrained` | `func (s *Store) DeleteDrained(ctx, sid string, sks []string) error` | 投递成功后批量删（`BatchWriteItem`，每批 25）；容忍 not-found |
@@ -1113,7 +1115,7 @@ STOP
 | `main.go` | `main` | `func main()` | 读环境变量、建 `Store`，`lambda.Start(router.Handle)` |
 | `router.go` | `Handle` | `func Handle(ctx context.Context, ev events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error)` | 按 `RouteKey` 分流，统一兜错为 200 + `err` 帧 |
 | `connect.go` | `handleConnect` | 同签名 | 建 `CONN#`，`HELLO` 维度限流，返回 200 |
-| `disconnect.go` | `handleDisconnect` | 同签名 | `MarkDetached` + `DeleteConn` |
+| `disconnect.go` | `handleDisconnect` | 同签名 | `MarkDetachedConn` + `authed` 连接 `LingerConn`（其余 `DeleteConn`） |
 | `defaultroute.go` | `handleDefault` | 同签名 | 解帧 → 取 `CONN#` → 按状态机校验帧类型合法 → 分派下列处理器 |
 | | `onHello` | `func onHello(ctx, s *Store, c Caller, f wire.Frame) error` | 校验版本 → 生成 sid → `CreatePair` → 回 `hello_ok{sid,exp}`；冲突回 `pair_collision` |
 | | `onPair` | `func onPair(ctx, s *Store, c Caller, f wire.Frame) error` | IP 限流 → `ClaimPair` → 用槽里的 sid 与两张新票据 → `CreateSession` → `DeletePair` → 向两端各发 `paired`（client 侧附 `pek=hs_msg1`） |
