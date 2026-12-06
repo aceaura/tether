@@ -44,4 +44,12 @@ void main() {
     expect(text, contains('当前没有已配对的远端会话'));
     expect(text, isNot(contains('ls --json')));
   });
+
+  test('exit 8 is split into timeout vs offline so the harness never reconnects on a timeout', () {
+    final text = buildContextText(state());
+    expect(text, contains('exit 3'));
+    expect(text, contains('[note] command timed out'));
+    expect(text, contains('命令超时'));
+    expect(text, contains('不要自行 connect'));
+  });
 }

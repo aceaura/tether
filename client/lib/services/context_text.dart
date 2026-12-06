@@ -57,7 +57,10 @@ String buildContextText(ControllerState s, {String? cliPath}) {
   }
   buf
     ..writeln()
-    ..writeln('会话离线（exit 8）或池里没有它（exit 3）时**不要自行 connect**：告诉我，'
-        '我在 Tether Desktop 里重新连接。');
+    ..writeln('池里没有它（exit 3）时**不要自行 connect**：告诉我，我在 Tether Desktop 里重新连接。')
+    ..writeln('exit 8 先看结果标记：带 `[note] command timed out…` 是**命令超时**（进程树已杀，'
+        '不是离线）——缩短命令或加大 `--timeout` 重跑即可；`[stderr]` 里的 `[tether] exec error` 同理。'
+        '两者都没有的 exit 8 才是会话离线/票据失效，这时也**不要自行 connect**，'
+        '告诉我，我在 Tether Desktop 里重新连接。');
   return buf.toString();
 }
