@@ -56,9 +56,9 @@ func (a *Agent) handleCommand(ctx context.Context, c proto.Command) proto.Result
 	if timeout > proto.MaxCmdTimeout {
 		timeout = proto.MaxCmdTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
-	outcome, err := shell.Run(runCtx, shell.Request{
+	// shell.Run owns the command timeout; a second deadline on ctx would fire
+	// first and take the cancellation branch, losing timed_out (requirement 5.5).
+	outcome, err := shell.Run(ctx, shell.Request{
 		Cmd:     c.Cmd,
 		Shell:   sh,
 		Cwd:     c.Cwd,

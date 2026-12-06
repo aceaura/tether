@@ -122,6 +122,14 @@ func sleepCmd() string {
 	return "sleep 1"
 }
 
+// longCmd outlives any timeout the timeout test asks for.
+func longCmd() string {
+	if runtime.GOOS == "windows" {
+		return "ping -n 6 127.0.0.1 >NUL"
+	}
+	return "sleep 5"
+}
+
 func envCmd() string {
 	if runtime.GOOS == "windows" {
 		return "set"
@@ -199,6 +207,36 @@ func TestHandleCommandHappyPath(t *testing.T) {
 func signed(c proto.Command) proto.Command {
 	proto.SignCommand(testSecret, &c)
 	return c
+}
+
+// TestCommandTimeoutReportsTimedOut (requirement 5.5): a command that outlives
+// its timeout must report timed_out=true, exit -1 and the kill note. A second
+// deadline wrapped around ctx used to fire first and take shell.Run's
+// cancellation branch, which kills the tree but reports no timeout.
+func TestCommandTimeoutReportsTimedOut(t *testing.T) {
+	tr := newFakeTransport()
+	a, auditPath := newTestAgent(t, tr, nil)
+	c := cmd(proto.NewID(), longCmd())
+	c.Timeout = 1
+	res := a.handleCommand(context.Background(), signed(c))
+	if res.ID == "" {
+		t.Fatal("command dropped")
+	}
+	if !res.TimedOut {
+		t.Fatalf("TimedOut=false exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if res.ExitCode != -1 {
+		t.Fatalf("exit=%d, want -1", res.ExitCode)
+	}
+	if !strings.Contains(res.Stderr, "killed after") {
+		t.Fatalf("stderr=%q missing kill note", res.Stderr)
+	}
+	if !proto.VerifyResult(testSecret, res) {
+		t.Fatal("result signature invalid")
+	}
+	if !strings.Contains(auditContent(t, auditPath), "timed_out=true") {
+		t.Fatal("audit missing timed_out=true")
+	}
 }
 
 func TestDedupeBeforeExec(t *testing.T) {
