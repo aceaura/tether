@@ -246,7 +246,8 @@ package_windows() {
   local icon="$ROOT/client/windows/runner/resources/app_icon.ico"
   [ -f "$icon" ] || die "missing $icon"
 
-  "$iscc" \
+  # Git Bash rewrites /D... as paths unless argument conversion is disabled.
+  MSYS2_ARG_CONV_EXCL='*' "$iscc" \
     "/DAppVersion=$CLEAN_VERSION" \
     "/DSourceDir=$(win_path "$ROOT/$rel")" \
     "/DBinDir=$(win_path "$ROOT/client/assets/bin/windows")" \
