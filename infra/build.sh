@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Build all release artifacts: 6 targets x 3 binaries + relay Lambda + SHA256SUMS.
-#   bash infra/build.sh v0.1.0
+# Build release artifacts: targets x 3 binaries + relay Lambda + SHA256SUMS.
+#   bash infra/build.sh v0.1.0            # all platforms
+#   bash infra/build.sh v0.1.0 windows    # windows targets only
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-dev}"
+PLATFORM="${2:-all}"
+case "$PLATFORM" in
+  all|windows|darwin|linux) ;;
+  *) echo "unknown platform: $PLATFORM (want all|windows|darwin|linux)" >&2; exit 2 ;;
+esac
 LDFLAGS="-s -w -X github.com/aceaura/tether/internal/version.Version=${VERSION}"
 DIST=dist
 mkdir -p "$DIST"
@@ -15,6 +21,13 @@ build_matrix() {
     darwin/amd64 darwin/arm64
     linux/amd64 linux/arm64
   )
+  if [ "$PLATFORM" != all ]; then
+    local filtered=()
+    for t in "${targets[@]}"; do
+      case "$t" in "$PLATFORM"/*) filtered+=("$t") ;; esac
+    done
+    targets=("${filtered[@]}")
+  fi
   local bins=(tether-agent tether-control-daemon tether-control)
   for t in "${targets[@]}"; do
     local os="${t%/*}" arch="${t#*/}"
@@ -45,7 +58,18 @@ build_lambda() {
 
 checksums() {
   # Explicit list: a bare ./* would hash the half-written SHA256SUMS and stray local builds.
-  (cd "$DIST" && sha256sum ./tether-agent-* ./tether-control-daemon-* ./tether-control-* ./relay-lambda.zip > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
+  (cd "$DIST" && {
+    shopt -s nullglob
+    local files=(relay-lambda.zip)
+    for b in tether-agent tether-control-daemon tether-control; do
+      if [ "$PLATFORM" = all ]; then
+        files+=("${b}"-*)
+      else
+        files+=("${b}-${PLATFORM}"-*)
+      fi
+    done
+    sha256sum "${files[@]}" > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS
+  })
   echo "[ok] $DIST/SHA256SUMS"
 }
 
