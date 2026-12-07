@@ -41,15 +41,16 @@ void main() {
 
     await tester.tap(find.byKey(const Key('copy-session-name')));
     await tester.pump();
-    expect(calls.last.method, 'Clipboard.setData');
-    expect(calls.last.arguments['text'], 'box');
+    // setData 之后框架可能追加 hasStrings 状态查询，按最后一次 setData 断言。
+    String lastCopied() => calls.lastWhere((c) => c.method == 'Clipboard.setData').arguments['text'] as String;
+    expect(lastCopied(), 'box');
 
     await tester.tap(find.byKey(const Key('copy-skill')));
     // skill 文本要读打包资源（真实异步 IO），fake async 下不会完成；
     // 先让真实事件循环跑一轮，再 pump 收尾。
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();
-    final skill = calls.last.arguments['text'] as String;
+    final skill = lastCopied();
     expect(skill.startsWith('---\nname: tether\n'), isTrue);
     expect(skill, contains('skills/tether/SKILL.md'));
     expect(skill, contains('| target | `box` |'));
@@ -57,7 +58,7 @@ void main() {
     expect(find.byKey(const Key('copy-context')), findsOneWidget);
     await tester.tap(find.byKey(const Key('copy-context')));
     await tester.pumpAndSettle();
-    final context = calls.last.arguments['text'] as String;
+    final context = lastCopied();
     expect(context, contains('tether-control ls --json'));
     expect(context, contains('`--target box`'));
   });

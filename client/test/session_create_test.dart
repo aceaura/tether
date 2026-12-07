@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tether_desktop_gui/agent/models.dart';
 import 'package:tether_desktop_gui/agent/process_host.dart';
 import 'package:tether_desktop_gui/state/session_manager.dart';
 import 'package:tether_desktop_gui/theme.dart';
@@ -101,6 +102,38 @@ void main() {
     ));
     await tester.pump();
   }
+
+  testWidgets('initialRole preselects the form; null keeps the role choice', (tester) async {
+    tearDownInBody();
+    await tester.binding.setSurfaceSize(const Size(1180, 720));
+    Future<void> pump(ClientRole? role, Key key) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: SessionCreateView(
+            key: key,
+            manager: manager,
+            initialRole: role,
+            onCreated: (_) {},
+          ),
+        ),
+      ));
+      await tester.pump();
+    }
+
+    await pump(ClientRole.agent, const Key('preselected'));
+    expect(find.byKey(const Key('agent-form')), findsOneWidget);
+    expect(find.byKey(const Key('role-choice')), findsNothing);
+    expect(find.byKey(const Key('role-hint')), findsNothing);
+
+    await pump(null, const Key('fresh'));
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+    expect(find.byKey(const Key('role-hint')), findsOneWidget);
+    expect(find.byKey(const Key('agent-form')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets('the agent session mode sits directly below PRIVILEGE in the main form',
       (tester) async {

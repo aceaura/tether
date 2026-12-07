@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tether_desktop_gui/agent/models.dart';
+import 'package:tether_desktop_gui/main.dart';
 import 'package:tether_desktop_gui/state/controller_controller.dart';
 import 'package:tether_desktop_gui/state/session_manager.dart';
 import 'package:tether_desktop_gui/theme.dart';
@@ -16,8 +17,7 @@ SessionManager _manager(Directory home) => SessionManager(
       resolveCliBinary: () => 'fake/tether-control',
     );
 
-/// 表单区自带滚动（最小窗口 1180×720 下表单比视口高），点之前先滚进视口，
-/// 否则 tap 的落点会被滚动视口裁掉。
+/// 较矮窗口下表单区自带滚动，点之前先滚进视口，否则 tap 的落点会被滚动视口裁掉。
 Future<void> _tap(WidgetTester tester, String key) async {
   final finder = find.byKey(Key(key));
   await tester.ensureVisible(finder);
@@ -56,21 +56,56 @@ void main() {
     ));
     await tester.pump();
 
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
     expect(find.byKey(const Key('role-agent')), findsOneWidget);
     expect(find.byKey(const Key('role-controller')), findsOneWidget);
     // 默认不预选：两张卡都在，两个表单都不在。
     expect(find.byKey(const Key('role-hint')), findsOneWidget);
     expect(find.byKey(const Key('agent-form')), findsNothing);
     expect(find.byKey(const Key('controller-form')), findsNothing);
+    final body = tester.getRect(find.byType(SessionCreateView));
+    final agent = tester.getRect(find.byKey(const Key('role-agent')));
+    final controller = tester.getRect(find.byKey(const Key('role-controller')));
+    expect(agent.center.dy, controller.center.dy);
+    expect((agent.center.dy + controller.center.dy) / 2, closeTo(body.center.dy, 24));
 
     await _tap(tester, 'role-controller');
+    expect(find.byKey(const Key('role-choice')), findsNothing);
+    expect(find.byKey(const Key('role-agent')), findsNothing);
+    expect(find.byKey(const Key('role-controller')), findsNothing);
     expect(find.byKey(const Key('controller-code-input')), findsOneWidget);
     expect(find.byKey(const Key('controller-start')), findsOneWidget);
     expect(find.byKey(const Key('agent-form')), findsNothing);
 
     // 「← 重新选择身份」回到未选中态。
     await _tap(tester, 'role-back');
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
     expect(find.byKey(const Key('role-hint')), findsOneWidget);
+  });
+
+  testWidgets('default window fits both collapsed create forms without vertical scrolling',
+      (tester) async {
+    await tester.binding.setSurfaceSize(kDesktopMinSize);
+    final home = Directory.systemTemp.createTempSync('tether-create-test');
+    final manager = _manager(home);
+    addTearDown(() => _dispose(manager, home));
+
+    await tester.pumpWidget(TetherApp(sessions: manager));
+    await tester.pump();
+
+    double maxScrollExtent(Key formKey) {
+      final scrollable = find
+          .descendant(of: find.byKey(formKey), matching: find.byType(Scrollable))
+          .first;
+      return tester.state<ScrollableState>(scrollable).position.maxScrollExtent;
+    }
+
+    await _tap(tester, 'role-agent');
+    expect(maxScrollExtent(const Key('agent-form')), 0);
+
+    await _tap(tester, 'role-back');
+    await _tap(tester, 'role-controller');
+    expect(maxScrollExtent(const Key('controller-form')), 0);
   });
 
   testWidgets('agent form keeps the session mode in the main area and swaps advanced options',

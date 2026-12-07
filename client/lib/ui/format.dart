@@ -35,6 +35,17 @@ Color tagColor(LogTag t) => switch (t) {
       LogTag.agent => C.dim,
     };
 
+/// V1 日志 tag 底色：与 tagColor 同族的深底，不再用透明度叠色。
+Color tagBg(LogTag t) => switch (t) {
+      LogTag.relay || LogTag.input => C.blueBg,
+      LogTag.pair => C.magentaBg,
+      LogTag.cmd => C.cyanBg,
+      LogTag.screen || LogTag.warn => C.amberBg,
+      LogTag.err => C.redBg,
+      LogTag.result => C.tagBg,
+      LogTag.caps || LogTag.agent => C.tagBg,
+    };
+
 Color statusColor(SessionStatus s) => switch (s) {
       SessionStatus.paired => C.green,
       SessionStatus.starting || SessionStatus.pairing => C.cyan,

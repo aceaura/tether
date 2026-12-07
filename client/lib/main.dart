@@ -15,13 +15,12 @@ import 'theme.dart';
 import 'ui/config_view.dart';
 import 'ui/run_view.dart';
 import 'ui/session_common.dart';
-import 'ui/session_create_view.dart';
-import 'ui/session_list_view.dart';
+import 'ui/session_tabs_view.dart';
 import 'ui/title_bar.dart';
 import 'ui/toast.dart';
 
-/// 会话管理页需要的最小窗口尺寸（design.md 尺寸：1060×700 → 1180×720）。
-const kDesktopMinSize = Size(1180, 720);
+/// 会话管理页的最小窗口与默认尺寸；折叠高级选项的两种创建表单均完整可见。
+const kDesktopMinSize = Size(1180, 800);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -97,7 +96,7 @@ Future<void> main() async {
   });
 }
 
-/// 会话管理页比单角色页更宽：最小窗口与默认尺寸都是 1180×720。
+/// 统一最小窗口与默认尺寸，避免启动时先套用旧单角色页尺寸。
 void _applyWindowBaseline() {
   final w = WindowManager.instance.getCurrent();
   if (w == null) return;
@@ -133,9 +132,16 @@ class TetherApp extends StatefulWidget {
 }
 
 class _TetherAppState extends State<TetherApp> {
-  /// 0 = 会话管理页，1 = 会话创建页。
-  final ValueNotifier<int> _page = ValueNotifier<int>(0);
+  /// 创建页是否作为 tab 激活（取代旧的「会话 / 新建」两段切换）。
+  final ValueNotifier<bool> _creating = ValueNotifier<bool>(false);
+  final ValueNotifier<ClientRole?> _createRole = ValueNotifier<ClientRole?>(null);
   final ValueNotifier<String?> _selected = ValueNotifier<String?>(null);
+
+  /// 草稿是否存在（与「是否选中」分离：切到其它会话后草稿 tab 保留）。
+  final ValueNotifier<bool> _draftOpen = ValueNotifier<bool>(false);
+
+  /// 草稿代次：每次新建草稿递增，创建页据此重置 State。
+  int _draftSeq = 0;
 
   @override
   void initState() {
@@ -147,18 +153,30 @@ class _TetherAppState extends State<TetherApp> {
   @override
   void dispose() {
     widget.sessions?.removeListener(_ensureSelection);
-    _page.dispose();
+    _creating.dispose();
+    _createRole.dispose();
     _selected.dispose();
+    _draftOpen.dispose();
     super.dispose();
   }
 
-  /// 选中项失效（被移除 / 清单为空）时回落到第一条。
+  /// 选中项失效时回落到第一条；零会话始终显示选中的新会话草稿。
   void _ensureSelection() {
     final m = widget.sessions;
     if (m == null) return;
+    if (m.sessions.isEmpty) {
+      _selected.value = null;
+      if (!_draftOpen.value) {
+        _draftSeq++;
+        _createRole.value = null;
+        _draftOpen.value = true;
+      }
+      _creating.value = true;
+      return;
+    }
     final cur = _selected.value;
     if (cur != null && m.byId(cur) != null) return;
-    _selected.value = m.sessions.isEmpty ? null : m.sessions.first.id;
+    _selected.value = m.sessions.first.id;
   }
 
   @override
@@ -174,40 +192,72 @@ class _TetherAppState extends State<TetherApp> {
   Widget _shell() {
     final m = widget.sessions;
     if (m == null) return _legacyShell();
-    return ValueListenableBuilder<int>(
-      valueListenable: _page,
-      builder: (context, page, _) => Stack(
-        children: [
-          Column(
+    return ValueListenableBuilder<bool>(
+      valueListenable: _draftOpen,
+      builder: (context, draftOpen, _) => ValueListenableBuilder<bool>(
+      valueListenable: _creating,
+      builder: (context, creating, _) => ValueListenableBuilder<ClientRole?>(
+        valueListenable: _createRole,
+        builder: (context, createRole, _) => ValueListenableBuilder<String?>(
+          valueListenable: _selected,
+          builder: (context, selected, _) => Column(
             children: [
               TitleBar(
                 onClose: widget.onClose ?? () {},
                 onMinimize: widget.onMinimize ?? () {},
                 onMaximize: widget.onMaximize ?? () {},
-                center: _PageSwitch(page: page, onChanged: (v) => _page.value = v),
+                center: ListenableBuilder(
+                  listenable: m,
+                  builder: (context, _) => Text(sessionSummary(m),
+                      key: const Key('title-summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: C.monoStyle(size: 11.5, color: C.dim)),
+                ),
               ),
               Expanded(
-                child: page == 0
-                    ? ValueListenableBuilder<String?>(
-                        valueListenable: _selected,
-                        builder: (context, selected, _) => SessionListView(
-                          manager: m,
-                          selectedId: selected,
-                          onSelect: (id) => _selected.value = id,
-                          onNew: () => _page.value = 1,
-                        ),
-                      )
-                    : SessionCreateView(
-                        manager: m,
-                        onCreated: (entry) {
-                          _selected.value = entry.id;
-                          _page.value = 0;
-                        },
-                      ),
+                child: SessionTabsView(
+                  manager: m,
+                  selectedId: selected,
+                  onSelect: (id) {
+                    // 切到真实会话只取消草稿选中，不销毁草稿。
+                    _creating.value = false;
+                    _selected.value = id;
+                    if (id == null) _ensureSelection();
+                  },
+                  creating: creating,
+                  draftOpen: draftOpen,
+                  draftRole: createRole,
+                  draftSeq: _draftSeq,
+                  onOpenCreate: () {
+                    // 单草稿幂等：已有草稿时仅选中，不重置身份与表单。
+                    if (!_draftOpen.value) {
+                      _draftSeq++;
+                      _createRole.value = null;
+                      _draftOpen.value = true;
+                    }
+                    _creating.value = true;
+                  },
+                  onDiscardDraft: () {
+                    _draftOpen.value = false;
+                    _creating.value = false;
+                    _createRole.value = null;
+                    _ensureSelection();
+                  },
+                  onDraftRoleChanged: (role) => _createRole.value = role,
+                  onCreated: (entry) {
+                    // 创建成功：草稿原地变成真实会话 tab 并选中。
+                    _selected.value = entry.id;
+                    _creating.value = false;
+                    _draftOpen.value = false;
+                    _createRole.value = null;
+                  },
+                ),
               ),
             ],
           ),
-        ],
+        ),
+      ),
       ),
     );
   }
@@ -247,40 +297,4 @@ class _TetherAppState extends State<TetherApp> {
       ],
     );
   }
-}
-
-/// 标题栏右侧的两段切换：「会话」/「新建」。
-class _PageSwitch extends StatelessWidget {
-  const _PageSwitch({required this.page, required this.onChanged});
-
-  final int page;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _seg('page-sessions', '会话', page == 0, () => onChanged(0)),
-        const SizedBox(width: 6),
-        _seg('page-new', '新建', page == 1, () => onChanged(1)),
-      ],
-    );
-  }
-
-  Widget _seg(String key, String label, bool on, VoidCallback tap) => GestureDetector(
-        key: Key(key),
-        onTap: tap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-          decoration: BoxDecoration(
-            color: on ? C.cyanDk : Colors.transparent,
-            border: Border.all(color: on ? C.cyan : C.line2),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(label,
-              style: C.sansStyle(
-                  size: 12, color: on ? C.cyan : C.dim, w: on ? FontWeight.w600 : FontWeight.w400)),
-        ),
-      );
 }

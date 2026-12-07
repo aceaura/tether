@@ -334,7 +334,7 @@ class _AgentFormState extends State<AgentForm> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: on ? C.cyanDk : C.panel,
+            color: on ? C.cyanBg : C.panel,
             border: Border.all(color: on ? C.cyan : C.line2),
             borderRadius: BorderRadius.circular(6),
           ),
@@ -464,7 +464,7 @@ class _ArcPainter extends CustomPainter {
       canvas.drawCircle(pos.position, 2.6, Paint()..color = C.cyan);
     }
     for (final x in [18.0, size.width - 18]) {
-      canvas.drawCircle(Offset(x, y), 5, Paint()..color = C.cyanDk);
+      canvas.drawCircle(Offset(x, y), 5, Paint()..color = C.cyanBg);
       canvas.drawCircle(
         Offset(x, y),
         5,

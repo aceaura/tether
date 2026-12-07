@@ -33,7 +33,7 @@ class FakeHost extends ProcessHost {
   void exitWith(int code) => _exits.add(code);
 }
 
-/// 页面内自带滚动区域，点之前先滚进视口（最小窗口 1180×720 下表单比视口高）。
+/// 页面内自带滚动区域，较矮窗口下点之前先滚进视口。
 Future<void> _tap(WidgetTester tester, String key) async {
   final finder = find.byKey(Key(key));
   await tester.ensureVisible(finder);
@@ -77,15 +77,15 @@ void main() {
     await tester.pumpWidget(TetherApp(sessions: manager));
     await tester.pump();
 
-    // 空态：一句指引 + 「新建会话」。
-    expect(find.byKey(const Key('empty-title')), findsOneWidget);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(find.byKey(const Key('quota-banner')), findsOneWidget);
-
-    await _tap(tester, 'new-session-button');
+    // 零会话自动显示选中的草稿与创建页，不再显示旧空态。
+    expect(find.byKey(const Key('empty-title')), findsNothing);
+    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
     expect(find.byKey(const Key('role-agent')), findsOneWidget);
+    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+    expect(find.byKey(const Key('quota-hint')), findsOneWidget);
 
     await _tap(tester, 'role-agent');
+    expect(find.byKey(const Key('role-choice')), findsNothing);
     expect(find.byKey(const Key('relay-input')), findsOneWidget);
     expect(find.byKey(const Key('start-button')), findsOneWidget);
 
@@ -97,12 +97,12 @@ void main() {
     expect(manager.sessions.length, 1);
     expect(host.args, isEmpty);
     final id = manager.sessions.first.id;
-    expect(find.byKey(Key('session-row-$id')), findsOneWidget);
+    expect(find.byKey(Key('session-tab-$id')), findsOneWidget);
     expect(find.byKey(const Key('detail-name')), findsOneWidget);
     expect(find.byKey(const Key('relay-input')), findsNothing);
 
-    // 行内唯一主操作：未存活时是「启动」。
-    await _tap(tester, 'row-action-$id');
+    // 详情头唯一主操作：未存活时是「启动」。
+    await _tap(tester, 'detail-start');
     await tester.pump();
     expect(manager.sessions.first.status, SessionStatus.starting);
     expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));

@@ -8,24 +8,42 @@ import 'controller_config_view.dart';
 import 'session_common.dart';
 import 'toast.dart';
 
-/// 会话创建页（Requirement 2）：顶部身份二选一（默认不预选），选中后展开该
-/// 身份的表单。校验失败只走右下角提示小窗，**不 spawn 进程、不发起 connect**；
+/// 会话创建页（Requirement 2）：未选身份时居中显示身份二选一，选中后移除
+/// 身份选择区并展开该身份的表单。校验失败只走右下角提示小窗，**不 spawn 进程、不发起 connect**；
 /// 创建成功后由调用方跳转会话管理页并选中新会话。
 class SessionCreateView extends StatefulWidget {
-  const SessionCreateView({super.key, required this.manager, required this.onCreated});
+  const SessionCreateView({
+    super.key,
+    required this.manager,
+    required this.onCreated,
+    this.initialRole,
+    this.onRoleChanged,
+  });
 
   final SessionManager manager;
 
   /// 创建成功（只建条目，不启动）；调用方负责跳页并选中新会话。
   final void Function(SessionEntry) onCreated;
 
+  /// 预选身份；null = 不预选（Requirement 4.3）。
+  final ClientRole? initialRole;
+
+  /// 表单内身份变化时同步外层（草稿 tab 的身份色跟踪）。
+  final ValueChanged<ClientRole?>? onRoleChanged;
+
   @override
   State<SessionCreateView> createState() => _SessionCreateViewState();
 }
 
 class _SessionCreateViewState extends State<SessionCreateView> {
-  /// 默认不预选（Requirement 2.1）。
+  /// 默认不预选（Requirement 2.1），除非调用方指定 [SessionCreateView.initialRole]。
   ClientRole? _role;
+
+  @override
+  void initState() {
+    super.initState();
+    _role = widget.initialRole;
+  }
 
   /// 右下角提示小窗的错误源（3 秒自动消失，可提前关闭）。
   final ValueNotifier<String?> _error = ValueNotifier<String?>(null);
@@ -37,6 +55,11 @@ class _SessionCreateViewState extends State<SessionCreateView> {
   }
 
   void _fail(String message) => _error.value = message;
+
+  void _setRole(ClientRole? role) {
+    setState(() => _role = role);
+    widget.onRoleChanged?.call(role);
+  }
 
   void _createAgent(AgentFormValues v) {
     final err = SessionManager.validateAgent(
@@ -128,51 +151,10 @@ class _SessionCreateViewState extends State<SessionCreateView> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 620),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Image.asset('assets/tray/logo.png', width: 20, height: 20),
-                          const SizedBox(width: 8),
-                          Text('Tether Desktop', style: C.sansStyle(size: 18, w: FontWeight.w600)),
-                          const SizedBox(width: 10),
-                          Flexible(
-                            child: Text('新建会话 · 先选身份',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: C.monoStyle(size: 11.5, color: C.dim)),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      IntrinsicHeight(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              child: _card(ClientRole.agent, '被控端', '本机被远端操控',
-                                  '生成配对码，等对方连进来；命令确认也在这里'),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _card(ClientRole.controller, '控制端', '我要连到一台远端主机',
-                                  '输入配对码建立会话；看对端日志，复制 skill 文本'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            Expanded(child: _form()),
+            if (_role == null)
+              Expanded(child: Center(child: _roleChoice()))
+            else
+              Expanded(child: _form()),
           ],
         ),
         Positioned(
@@ -188,27 +170,76 @@ class _SessionCreateViewState extends State<SessionCreateView> {
     );
   }
 
+  Widget _roleChoice() {
+    return Padding(
+      key: const Key('role-choice'),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 620),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Image.asset('assets/tray/logo.png', width: 20, height: 20),
+                  const SizedBox(width: 8),
+                  Text('Tether Desktop', style: C.sansStyle(size: 18, w: FontWeight.w600)),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text('新建会话 · 先选身份',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: C.monoStyle(size: 11.5, color: C.dim)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _card(ClientRole.agent, '被控端', '本机被远端操控',
+                          '生成配对码，等对方连进来；命令确认也在这里'),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _card(ClientRole.controller, '控制端', '我要连到一台远端主机',
+                          '输入配对码建立会话；看对端日志，复制 skill 文本'),
+                    ),
+                  ],
+                ),
+              ),
+              if (_role == null) ...[
+                const SizedBox(height: 20),
+                Text('先在上方选择一个身份，再填写该身份的会话参数。',
+                    key: const Key('role-hint'),
+                    textAlign: TextAlign.center,
+                    style: C.sansStyle(size: 12.5, color: C.dim)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _form() {
-    final role = _role;
-    if (role == null) {
-      return Center(
-        child: Text('先在上方选择一个身份，再填写该身份的会话参数。',
-            key: const Key('role-hint'), style: C.sansStyle(size: 12.5, color: C.dim)),
-      );
-    }
-    if (role == ClientRole.agent) {
+    if (_role == ClientRole.agent) {
       return AgentForm(
         key: const Key('agent-form'),
         initial: _agentInitial(),
         onSubmit: _createAgent,
-        onBack: () => setState(() => _role = null),
+        onBack: () => _setRole(null),
       );
     }
     return ControllerForm(
       key: const Key('controller-form'),
       initial: _controllerInitial(),
       onSubmit: _createController,
-      onBack: () => setState(() => _role = null),
+      onBack: () => _setRole(null),
     );
   }
 
@@ -218,7 +249,7 @@ class _SessionCreateViewState extends State<SessionCreateView> {
     return GestureDetector(
       key: Key('role-${role.name}'),
       behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _role = role),
+      onTap: () => _setRole(role),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(

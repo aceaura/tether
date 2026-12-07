@@ -6,6 +6,7 @@ import '../agent/models.dart';
 import '../state/log_source.dart';
 import '../theme.dart';
 import 'format.dart';
+import 'kit.dart';
 
 class LogView extends StatefulWidget {
   const LogView({super.key, required this.source});
@@ -65,8 +66,7 @@ class _LogViewState extends State<LogView> {
     return Column(
       children: [
         Container(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: const BoxDecoration(
             color: C.panel,
             border: Border(bottom: BorderSide(color: C.line)),
@@ -83,7 +83,7 @@ class _LogViewState extends State<LogView> {
               const SizedBox(width: 8),
               _chip('warn', '告警'),
               const Spacer(),
-              Text('${logs.length} 行', style: C.monoStyle(size: 11.5, color: C.faint)),
+              Text('${logs.length} 行', style: C.monoStyle(size: 11, color: C.faint)),
             ],
           ),
         ),
@@ -111,9 +111,9 @@ class _LogViewState extends State<LogView> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                       decoration: BoxDecoration(
-                        color: C.cyanDk,
-                        border: Border.all(color: C.cyan),
-                        borderRadius: BorderRadius.circular(16),
+                        color: C.cyanBg,
+                        border: Border.all(color: C.cyanBd),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text('↓ 回到底部', style: C.sansStyle(size: 12, color: C.cyan)),
                     ),
@@ -126,22 +126,12 @@ class _LogViewState extends State<LogView> {
     );
   }
 
-  Widget _chip(String value, String label) {
-    final on = widget.source.filter == value;
-    return GestureDetector(
-      key: Key('chip-$value'),
-      onTap: () => widget.source.setFilter(value),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: on ? C.cyanDk : Colors.transparent,
-          border: Border.all(color: on ? C.cyan : C.line2),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(label, style: C.sansStyle(size: 12, color: on ? C.cyan : C.dim)),
-      ),
-    );
-  }
+  Widget _chip(String value, String label) => KChip(
+        label,
+        key: Key('chip-$value'),
+        on: widget.source.filter == value,
+        onTap: () => widget.source.setFilter(value),
+      );
 
   Widget _row(LogEvent e) {
     final purpose = e.purpose;
@@ -149,53 +139,58 @@ class _LogViewState extends State<LogView> {
     final thumb = e.thumbPath;
     final cmdText = e.cmdText;
     final body = e.body;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 62, child: Text(fmtClock(e.ts), style: C.monoStyle(size: 11, color: C.faint))),
-          Container(
-            width: 58,
-            margin: const EdgeInsets.only(right: 8),
-            padding: const EdgeInsets.symmetric(vertical: 1),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: tagColor(e.tag).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(3),
+    return KHover(
+      builder: (context, hovered) => Container(
+        margin: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        color: hovered ? C.hover : Colors.transparent,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 62, child: Text(fmtClock(e.ts), style: C.monoStyle(size: 11, color: C.faint))),
+            Container(
+              width: 58,
+              margin: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.symmetric(vertical: 1),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: tagBg(e.tag),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(e.tag.name, style: C.monoStyle(size: 10.5, color: tagColor(e.tag), w: FontWeight.w600)),
             ),
-            child: Text(e.tag.name, style: C.monoStyle(size: 10.5, color: tagColor(e.tag), w: FontWeight.w600)),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SelectableText(e.msg,
-                    style: C.monoStyle(size: 12.5, color: e.tag == LogTag.err ? C.red : C.ink)),
-                if (cmdText != null && cmdText.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 2),
-                    child: SelectableText('命令：$cmdText',
-                        key: const Key('log-result-cmd'), style: C.monoStyle(size: 12.5, color: C.dim)),
-                  ),
-                if (body != null && body.isNotEmpty) _body(body),
-                if (detail != null && detail.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 2),
-                    child: SelectableText('键鼠：$detail',
-                        key: const Key('log-input-detail'), style: C.sansStyle(size: 13, color: C.ink)),
-                  ),
-                if (purpose != null && purpose.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 2),
-                    child: SelectableText('目的：$purpose',
-                        key: const Key('log-purpose'), style: C.sansStyle(size: 13, color: C.ink)),
-                  ),
-                if (thumb != null && thumb.isNotEmpty) _thumb(thumb),
-              ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(e.msg,
+                      style: C.monoStyle(size: 12, color: e.tag == LogTag.err ? C.red : C.ink)
+                          .copyWith(height: 1.6)),
+                  if (cmdText != null && cmdText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 2),
+                      child: SelectableText('命令：$cmdText',
+                          key: const Key('log-result-cmd'), style: C.monoStyle(size: 12, color: C.dim)),
+                    ),
+                  if (body != null && body.isNotEmpty) _body(body),
+                  if (detail != null && detail.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 2),
+                      child: SelectableText('键鼠：$detail',
+                          key: const Key('log-input-detail'), style: C.sansStyle(size: 13, color: C.ink)),
+                    ),
+                  if (purpose != null && purpose.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 2),
+                      child: SelectableText('目的：$purpose',
+                          key: const Key('log-purpose'), style: C.sansStyle(size: 13, color: C.ink)),
+                    ),
+                  if (thumb != null && thumb.isNotEmpty) _thumb(thumb),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

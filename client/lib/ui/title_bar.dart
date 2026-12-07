@@ -19,7 +19,7 @@ class TitleBar extends StatelessWidget {
   final VoidCallback onMinimize;
   final VoidCallback onMaximize;
 
-  /// 标题栏中间的插槽（两页切换：「会话」/「新建」）。
+  /// 标题栏中间的插槽（会话摘要）。
   final Widget? center;
 
   @override

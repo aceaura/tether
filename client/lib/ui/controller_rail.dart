@@ -6,7 +6,11 @@ import '../agent/models.dart';
 import '../state/controller_controller.dart';
 import '../theme.dart';
 import 'format.dart';
+import 'kit.dart';
+import 'session_common.dart';
 
+/// 控制端右栏状态卡（V1 / K8）：256px、rail 底、卡片标题行 + 键值两列，
+/// skill / context 复制与底部动作撑满卡宽。
 class ControllerRail extends StatefulWidget {
   const ControllerRail({super.key, required this.controller, this.compact = false});
   final ControllerController controller;
@@ -72,12 +76,9 @@ class _ControllerRailState extends State<ControllerRail> {
         ),
         child: Row(
           children: [
-            Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(color: statusColor(s.status), shape: BoxShape.circle)),
+            KDot(statusColor(s.status), size: 8),
             const SizedBox(width: 8),
-            Text(statusText(s.status),
+            Text(statusLabel(s.status),
                 overflow: TextOverflow.ellipsis, style: C.monoStyle(size: 12, color: C.ink)),
             const SizedBox(width: 12),
             Flexible(
@@ -86,12 +87,12 @@ class _ControllerRailState extends State<ControllerRail> {
                   style: C.monoStyle(size: 14, color: C.blue, w: FontWeight.w600)),
             ),
             const Spacer(),
-            _btn(_copied ? '已复制' : 'skill', _copy, key: const Key('copy-skill')),
+            KBtn(_copied ? '已复制' : 'skill', _copy, key: const Key('copy-skill')),
             const SizedBox(width: 6),
-            _btn('断开', c.disconnect, key: const Key('disconnect-button'), danger: true),
+            KBtn('断开', c.disconnect, key: const Key('disconnect-button'), kind: KBtnKind.danger),
             if (!c.live) ...[
               const SizedBox(width: 6),
-              _btn('配置', c.backToConfig, key: const Key('controller-config-button')),
+              KBtn('配置', c.backToConfig, key: const Key('controller-config-button')),
             ],
           ],
         ),
@@ -99,9 +100,9 @@ class _ControllerRailState extends State<ControllerRail> {
     }
 
     return Container(
-      width: 230,
+      width: kSessionRailWidth,
       decoration: const BoxDecoration(
-        color: C.panel,
+        color: C.rail,
         border: Border(right: BorderSide(color: C.line)),
       ),
       child: Column(
@@ -112,111 +113,82 @@ class _ControllerRailState extends State<ControllerRail> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _card('LINK', Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                              width: 8,
-                              height: 8,
-                              decoration:
-                                  BoxDecoration(color: statusColor(s.status), shape: BoxShape.circle)),
-                          const SizedBox(width: 8),
-                          Text(statusText(s.status), style: C.sansStyle(size: 13, w: FontWeight.w600)),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(s.relay.isEmpty ? '（relay 取自本机配置）' : s.relay,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: C.monoStyle(size: 11.5, color: C.dim)),
-                      if (s.remoteState.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text('remote ${s.remoteState}', style: C.monoStyle(size: 11.5, color: C.dim)),
+                  KCard(title: 'LINK', children: [
+                    Row(
+                      children: [
+                        KDot(statusColor(s.status)),
+                        const SizedBox(width: 8),
+                        Text(statusLabel(s.status), style: C.sansStyle(size: 13, w: FontWeight.w600)),
                       ],
-                    ],
-                  )),
-                  _card('SESSION', Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: GestureDetector(
-                              onTap: _copyName,
-                              child: Text(s.sessionName.isEmpty ? '未建立' : s.sessionName,
-                                  key: const Key('session-name'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: C.monoStyle(size: 15, color: C.blue, w: FontWeight.w600)),
-                            ),
+                    ),
+                    const SizedBox(height: 6),
+                    Kv('relay', s.relay.isEmpty ? '（relay 取自本机配置）' : s.relay, cut: true),
+                    if (s.remoteState.isNotEmpty) Kv('remote', s.remoteState),
+                  ]),
+                  KCard(title: 'SESSION', children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: GestureDetector(
+                            onTap: _copyName,
+                            child: Text(s.sessionName.isEmpty ? '未建立' : s.sessionName,
+                                key: const Key('session-name'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: C.monoStyle(size: 15, color: C.blue, w: FontWeight.w600)),
                           ),
-                          const SizedBox(width: 6),
-                          _miniBtn(_copiedName ? '已复制' : '复制', _copyName,
-                              key: const Key('copy-session-name')),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(s.sid.isEmpty ? '—' : s.sid,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: C.monoStyle(size: 11.5, color: C.ink)),
-                      const SizedBox(height: 6),
-                      Text(s.host.isEmpty ? '主机未知' : s.host,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: C.monoStyle(size: 11.5, color: C.dim)),
-                      Text('${s.os}/${s.arch} · ${s.mode}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: C.monoStyle(size: 11.5, color: C.dim)),
-                      if (s.shell.isNotEmpty)
-                        Text('shell ${s.shell}', style: C.monoStyle(size: 11.5, color: C.dim)),
-                    ],
-                  )),
-                  _card('TTL', Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('剩余 ${fmtDur(Duration(seconds: s.ttlLeftSec))}',
-                          style: C.monoStyle(size: 12.5, color: C.ink)),
-                      const SizedBox(height: 4),
-                      Text('由远端持有者设定', style: C.monoStyle(size: 11.5, color: C.dim)),
-                    ],
-                  )),
-                  _card('SKILL', Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('复制一份名为 tether 的技能文件，让 harness 存成 skills/tether/SKILL.md；'
-                          '之后点上面的会话名复制，粘进对话即可指定靶机。',
-                          style: C.sansStyle(size: 11.5, color: C.dim)),
-                      const SizedBox(height: 8),
-                      _btn(_copied ? '已复制' : '复制 skill 文本', _copy, key: const Key('copy-skill')),
-                    ],
-                  )),
-                  _card('CONTEXT', Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('会话事实 + 一句让 harness 接手这台会话的指令；粘进对话发送即可。',
-                          style: C.sansStyle(size: 11.5, color: C.dim)),
-                      const SizedBox(height: 8),
-                      _btn(_copiedContext ? '已复制' : '复制会话上下文', _copyContext,
-                          key: const Key('copy-context')),
-                    ],
-                  )),
+                        ),
+                        const SizedBox(width: 6),
+                        KBtn(_copiedName ? '已复制' : '复制', _copyName, key: const Key('copy-session-name')),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Kv('sid', s.sid.isEmpty ? '—' : s.sid, cut: true, valueColor: C.ink),
+                    Kv('host', s.host.isEmpty ? '主机未知' : s.host, cut: true),
+                    Kv('系统', '${s.os}/${s.arch} · ${s.mode}', cut: true),
+                    if (s.shell.isNotEmpty) Kv('shell', s.shell, cut: true),
+                  ]),
+                  KCard(title: 'TTL', children: [
+                    Kv('剩余', fmtDur(Duration(seconds: s.ttlLeftSec)), valueColor: C.ink),
+                    Text('由远端持有者设定', style: C.monoStyle(size: 11, color: C.faint)),
+                  ]),
+                  KCard(title: 'SKILL', children: [
+                    Text('复制一份名为 tether 的技能文件，让 harness 存成 skills/tether/SKILL.md；'
+                        '之后点上面的会话名复制，粘进对话即可指定靶机。',
+                        style: C.sansStyle(size: 11.5, color: C.dim)),
+                    const SizedBox(height: 8),
+                    KBtn(_copied ? '已复制' : '复制 skill 文本', _copy, key: const Key('copy-skill'), wide: true),
+                  ]),
+                  KCard(title: 'CONTEXT', children: [
+                    Text('会话事实 + 一句让 harness 接手这台会话的指令；粘进对话发送即可。',
+                        style: C.sansStyle(size: 11.5, color: C.dim)),
+                    const SizedBox(height: 8),
+                    KBtn(_copiedContext ? '已复制' : '复制会话上下文', _copyContext,
+                        key: const Key('copy-context'), wide: true),
+                  ]),
+                  const SizedBox(height: 9),
                 ],
               ),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _btn('断开连接', c.disconnect, key: const Key('disconnect-button'), danger: true),
+                if (s.status == SessionStatus.error)
+                  KBtn('重试连接', c.restart,
+                      key: const Key('rail-repair'), kind: KBtnKind.role, roleColor: C.blue, wide: true)
+                else if (!c.live)
+                  KBtn('重新连接', c.start,
+                      key: const Key('rail-start'), kind: KBtnKind.role, roleColor: C.blue, wide: true),
+                if (c.live) ...[
+                  KBtn('断开连接', c.disconnect,
+                      key: const Key('disconnect-button'), kind: KBtnKind.danger, wide: true),
+                ],
                 if (!c.live) ...[
                   const SizedBox(height: 8),
-                  _btn('返回配置', c.backToConfig, key: const Key('controller-config-button')),
+                  KBtn('返回配置', c.backToConfig, key: const Key('controller-config-button'), wide: true),
                 ],
               ],
             ),
@@ -225,62 +197,4 @@ class _ControllerRailState extends State<ControllerRail> {
       ),
     );
   }
-
-  Widget _card(String title, Widget child) => Container(
-        margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: C.panel2,
-          border: Border.all(color: C.line),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: C.monoStyle(size: 10.5, color: C.faint, w: FontWeight.w600)),
-            const SizedBox(height: 8),
-            child,
-          ],
-        ),
-      );
-
-  Widget _btn(String label, VoidCallback onTap, {Key? key, bool danger = false}) => GestureDetector(
-        key: key,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: danger ? const Color(0xFF2A0F17) : C.panel,
-            border: Border.all(color: danger ? C.red : C.line2),
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Text(label, style: C.sansStyle(size: 12, color: danger ? C.red : C.ink)),
-        ),
-      );
-
-  Widget _miniBtn(String label, VoidCallback onTap, {Key? key}) => GestureDetector(
-        key: key,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: C.panel,
-            border: Border.all(color: C.line2),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(label, style: C.sansStyle(size: 11, color: C.dim)),
-        ),
-      );
-
-  String statusText(SessionStatus s) => switch (s) {
-        SessionStatus.config => '未连接',
-        SessionStatus.starting => '连接中',
-        SessionStatus.pairing => '握手中',
-        SessionStatus.retrying => '重连中',
-        SessionStatus.paired => '已连接',
-        SessionStatus.stopping => '断开中',
-        SessionStatus.stopped => '已断开',
-        SessionStatus.error => '异常',
-      };
 }

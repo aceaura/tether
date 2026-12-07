@@ -211,6 +211,8 @@ void main() {
     expect(find.byKey(const Key('tab-normal')), findsNothing);
     expect(find.byKey(const Key('tab-elevated')), findsNothing);
     expect(find.byKey(const Key('confirm-bar')), findsNothing);
-    expect(find.text('权限 管理员/root'), findsOneWidget);
+    // V1 右栏键值两列：键「权限」与值「管理员/root」分列渲染。
+    expect(find.text('权限'), findsWidgets);
+    expect(find.text('管理员/root'), findsOneWidget);
   });
 }

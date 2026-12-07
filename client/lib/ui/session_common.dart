@@ -5,9 +5,19 @@ import '../state/session_manager.dart';
 import '../theme.dart';
 import 'format.dart';
 
+/// 详情区窄于该宽度时右栏折到日志下方（session-tabs-v1 Requirement 3.5）。
+const kSessionDetailBreakpoint = 900.0;
+
+/// 右栏状态卡宽度（V1 度量）。
+const kSessionRailWidth = 256.0;
+
 /// 身份色：被控端青 `#22D3EE`、控制端蓝 `#60A5FA`（design.md 视觉与交互方向）。
 /// 徽标一律配文字，不只靠颜色。
 Color roleColor(ClientRole r) => r == ClientRole.agent ? C.cyan : C.blue;
+
+Color roleBg(ClientRole r) => r == ClientRole.agent ? C.cyanBg : C.blueBg;
+
+Color roleBd(ClientRole r) => r == ClientRole.agent ? C.cyanBd : C.blueBd;
 
 String roleLabel(ClientRole r) => r == ClientRole.agent ? '被控端' : '控制端';
 
@@ -140,9 +150,9 @@ class RoleBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-        borderRadius: BorderRadius.circular(3),
+        color: roleBg(role),
+        border: Border.all(color: roleBd(role)),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Text(roleLabel(role),
           style: C.monoStyle(size: 10.5, color: color, w: FontWeight.w600)),
@@ -188,8 +198,8 @@ class StatusTag extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 8,
-          height: 8,
+          width: 7,
+          height: 7,
           decoration: BoxDecoration(color: statusColor(status), shape: BoxShape.circle),
         ),
         const SizedBox(width: 6),
