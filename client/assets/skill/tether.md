@@ -628,10 +628,12 @@ tether-control info --target <N>     # mode: 行；--json 的 caps.mode 字段
 - 动作只作用于被选中的那条会话：被控端支持停止 / 重启 / 复制配对码；控制端支持断开 / 复制会话名 /
   复制 skill 文本 / 复制会话上下文；SKILL 卡说明完整操作手册用途，CONTEXT 卡说明包含目标与 CLI 入口且
   不含 relay 密钥；右栏底部只保留一个状态切换按钮：运行中为红色停止 / 断开，
-  未运行为身份色重新连接；已停止或异常的会话可从详情头移除。
+  首次未运行为身份色建立连接，之后为重新连接；真实会话 tab 无论状态都显示 ×，关闭存活会话会先停止 / 断开，
+  也可从详情头移除。
 - 任一会话存活时关闭主窗口 = 隐藏到托盘；托盘菜单列出全部会话并可逐条停止 / 断开，另有「退出 Tether Desktop」。
 - **首次启动且零会话**时自动显示选中的「新会话」草稿 tab 和创建页（默认不预选身份），不再渲染
-  「还没有会话」空态；之后移除最后一个真实会话或丢弃最后一个草稿时直接退出程序，不再自动补建草稿（与 Xshell 一致）；状态条右段常驻配额提示。
+  「还没有会话」空态；之后移除最后一个真实会话时自动进入「新会话」创建页（没有草稿则补建一个）；
+  只有在没有任何真实会话时丢弃最后一个草稿才退出程序；状态条右段常驻配额提示。
 
 ### 23.2 会话创建页（身份二选一）
 
@@ -712,9 +714,11 @@ tether-control info --target <N>     # mode: 行；--json 的 caps.mode 字段
 - 「复制 skill 文本」复制的是一份**完整的、名为 `tether` 的技能文件**（本手册全文 + 生成时会话快照 +
   保存为 `skills/tether/SKILL.md` 的指示），harness 存盘后即为本手册的同名技能；
   会话名旁的「复制」按钮（或直接点会话名）把靶机名写进剪贴板，粘进对话即可指定操作对象；
-  其下的 CONTEXT 卡一键复制「会话事实表 + 让 harness 接手该已配对会话的指令」（不要重新 connect、先 `ls --json`
-  确认 ONLINE、命令带 `--target <名字>`、mode 限制、离线/池中缺失时不得自行 connect；**不含 relay token**），
-  粘进对话发送即可接手。实际命令仍由 harness 用 `tether-control` CLI 执行。
+  其下的 CONTEXT 卡一键复制「会话事实表 + 让 harness 接手该已配对会话的指令」（包含 Desktop 当前的
+  `TETHER_HOME` / target / sid；harness 的所有 CLI 调用必须显式使用同一个 home，先 `ls --json` 核对 sid 完全匹配、
+  ONLINE 且未失效，命令带 `--target <名字>`；不得换 home、另起 daemon 或重新 connect；**不含 relay token**），
+  粘进对话发送即可接手。实际命令仍由 harness 用 `tether-control` CLI 执行，但 CLI 只是当前 Desktop daemon 的调用入口，
+  不是绕过 Desktop 另建会话。Desktop 自己调用 CLI 时也强制注入其 `home`，保证状态轮询、审计路径与 harness 接手一致。
 - 二进制定位（详见 §3.0）：桌面端按 **define > `<exe>/data/flutter_assets/assets/bin/<os>/` > `<exe>/bin/`** 解析，
   macOS 另需探测 `../Resources/bin`（`resolvedExecutable` 在 `Contents/MacOS`，二进制在 `Contents/Resources/bin`）；
   缺可执行位会被拒绝并显示红卡。CLI 侧用 `tether-control which --json` 核对来源。

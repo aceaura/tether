@@ -120,12 +120,12 @@ void main() {
     );
     expect(find.byKey(const Key('copy-context')), findsOneWidget);
     expect(find.text('完整操作说明，复制给助手即可使用。'), findsOneWidget);
-    expect(find.text('含目标与 CLI 入口，不含 relay 密钥。'), findsOneWidget);
+    expect(find.text('含目标与 CLI 入口，不含 relay 密钥。'), findsNothing);
     expect(find.byKey(const Key('disconnect-button')), findsOneWidget);
     expect(find.byKey(const Key('restart-button')), findsNothing);
   });
 
-  testWidgets('stopped and error actions use the same reconnect label', (
+  testWidgets('first start and later reconnect use distinct labels', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1100, 700));
@@ -133,8 +133,6 @@ void main() {
     final a = AgentController();
     addTearDown(c.dispose);
     addTearDown(a.dispose);
-    c.state.status = SessionStatus.stopped;
-    c.notifyListeners();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -145,10 +143,17 @@ void main() {
     await tester.pump();
 
     expect(find.byKey(const Key('rail-start')), findsOneWidget);
-    expect(find.text('重新连接'), findsOneWidget);
+    expect(find.text('建立连接'), findsOneWidget);
+    expect(find.text('重新连接'), findsNothing);
     expect(find.byKey(const Key('disconnect-button')), findsNothing);
     expect(find.byKey(const Key('controller-config-button')), findsNothing);
     expect(find.text('返回配置'), findsNothing);
+
+    c.state.status = SessionStatus.stopped;
+    c.notifyListeners();
+    await tester.pump();
+    expect(find.text('建立连接'), findsNothing);
+    expect(find.text('重新连接'), findsOneWidget);
 
     c.state.status = SessionStatus.error;
     c.notifyListeners();
@@ -158,7 +163,6 @@ void main() {
     expect(find.byKey(const Key('disconnect-button')), findsNothing);
     expect(find.text('重试连接'), findsNothing);
 
-    a.state.status = SessionStatus.stopped;
     await tester.pumpWidget(
       MaterialApp(
         theme: buildTheme(),
@@ -167,8 +171,21 @@ void main() {
     );
     await tester.pump();
     expect(find.byKey(const Key('rail-start')), findsOneWidget);
-    expect(find.text('重新连接'), findsOneWidget);
+    expect(find.text('建立连接'), findsOneWidget);
+    expect(find.text('重新连接'), findsNothing);
     expect(find.byKey(const Key('stop-button')), findsNothing);
+
+    a.state.status = SessionStatus.stopped;
+    a.notifyListeners();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: agent_ui.Rail(controller: a)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('建立连接'), findsNothing);
+    expect(find.text('重新连接'), findsOneWidget);
 
     a.state.status = SessionStatus.error;
     await tester.pumpWidget(

@@ -272,10 +272,19 @@ void main() {
       // 元信息在详情头：relay 尾段 + sid 前 8 位。
       expect(find.textContaining('127.0.0.1:8091'), findsWidgets);
       expect(find.textContaining('abcdef12'), findsWidgets);
-      // 存活会话的动作收进详情头与右栏，tab 内不显示移除入口。
+      // 任意状态都保留 tab 关闭入口；存活时点击会先停止再移除。
       expect(
         find.descendant(of: tab, matching: find.byType(GestureDetector)),
-        findsNothing,
+        findsOneWidget,
+      );
+      final close = find.byKey(Key('session-close-${e.id}'));
+      expect(close, findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.descendant(of: close, matching: find.text('×')))
+            .style
+            ?.fontSize,
+        14,
       );
       expect(find.byKey(const Key('detail-restart')), findsOneWidget);
       expect(find.byKey(const Key('detail-remove')), findsOneWidget);
@@ -283,6 +292,10 @@ void main() {
       final remove = tester.getRect(find.byKey(const Key('detail-remove')));
       expect(remove.right, moreOrLessEquals(head.right - 14));
       expect(find.byKey(const Key('stop-button')), findsOneWidget);
+
+      await _tap(tester, find.byKey(Key('session-close-${e.id}')));
+      expect(hostOf(factory, 0).killed, isTrue);
+      expect(manager.sessions, isEmpty);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -440,6 +453,16 @@ void main() {
       expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
       expect(find.byKey(const Key('role-agent')), findsOneWidget);
       expect(find.byKey(const Key('role-controller')), findsOneWidget);
+      final draftClose = find.byKey(const Key('draft-discard-draft-1'));
+      expect(
+        tester
+            .widget<Text>(
+              find.descendant(of: draftClose, matching: find.text('×')),
+            )
+            .style
+            ?.fontSize,
+        14,
+      );
 
       // 第一张草稿尚未选身份，也能新增第二张；两张角色互不影响。
       await _tap(tester, find.byKey(const Key('new-session-button')));

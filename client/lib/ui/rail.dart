@@ -94,7 +94,7 @@ class _RailState extends State<Rail> {
               )
             else
               KBtn(
-                '重新连接',
+                s.status == SessionStatus.config ? '建立连接' : '重新连接',
                 c.start,
                 key: const Key('rail-start'),
                 kind: KBtnKind.role,
@@ -221,7 +221,7 @@ class _RailState extends State<Rail> {
                   )
                 else
                   KBtn(
-                    '重新连接',
+                    s.status == SessionStatus.config ? '建立连接' : '重新连接',
                     c.start,
                     key: const Key('rail-start'),
                     kind: KBtnKind.role,

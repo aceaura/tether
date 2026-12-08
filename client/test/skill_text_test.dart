@@ -5,6 +5,8 @@ import 'package:tether_desktop_gui/agent/models.dart';
 import 'package:tether_desktop_gui/services/skill_text.dart';
 
 void main() {
+  const home = r'C:\desktop-home';
+
   ControllerState state() => ControllerState()
     ..sessionName = 'test'
     ..sid = 'eccbe12b6f9d8ddb20c2aec1a'
@@ -22,11 +24,17 @@ void main() {
 
   test('copied text is a skill named tether that keeps the manual body', () {
     final manual = File(skillAssetPath).readAsStringSync();
-    final text = buildSkillText(state(), manual,
-        now: DateTime(2026, 12, 5, 19, 48));
+    final text = buildSkillText(
+      state(),
+      manual,
+      home: home,
+      now: DateTime(2026, 12, 5, 19, 48),
+    );
     expect(text.startsWith('---\nname: tether\n'), isTrue);
     expect(text, contains('skills/tether/SKILL.md'));
     expect(text, contains('2026-12-05 19:48'));
+    expect(text, contains('| TETHER_HOME | `C:\\desktop-home` |'));
+    expect(text, contains('不得换 home、另起 daemon 或重新 connect'));
     expect(text, contains('| target | `test` |'));
     expect(text, contains('| sid | `eccbe12b6f9d8ddb20c2aec1a` |'));
     expect(text, contains('GDH260920664 · windows/amd64'));
@@ -39,13 +47,17 @@ void main() {
   });
 
   test('manual without frontmatter still yields a tether skill', () {
-    final text = buildSkillText(state(), '# 只有正文\n');
+    final text = buildSkillText(state(), '# 只有正文\n', home: home);
     expect(text.startsWith('---\nname: tether\n'), isTrue);
     expect(text, contains('# 只有正文'));
   });
 
   test('unpaired session falls back to placeholders', () {
-    final text = buildSkillText(ControllerState(), '---\nname: tether\n---\n正文\n');
+    final text = buildSkillText(
+      ControllerState(),
+      '---\nname: tether\n---\n正文\n',
+      home: home,
+    );
     expect(text, contains('| target | `（未建立会话）` |'));
     expect(text, contains('| sid | `—` |'));
   });

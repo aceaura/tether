@@ -20,6 +20,7 @@ typedef CliRunner = Future<ProcessResult?> Function(
   String cli,
   List<String> args,
   Duration timeout,
+  Map<String, String> environment,
 );
 
 /// Controller role: pairs with a remote agent through the `tether-control` CLI and
@@ -384,7 +385,12 @@ class ControllerController extends ChangeNotifier implements LogSource {
 
   Future<void> copySkillText() async {
     final manual = _skillManual ??= await loadSkillManual();
-    final text = buildSkillText(state, manual);
+    final text = buildSkillText(
+      state,
+      manual,
+      cliPath: _resolveCli(),
+      home: home,
+    );
     await Clipboard.setData(ClipboardData(text: text));
     final lines = const LineSplitter().convert(text).length;
     _add(LogEvent(DateTime.now(), LogTag.agent, 'skill 文本已复制到剪贴板（$lines 行）'));
@@ -400,7 +406,7 @@ class ControllerController extends ChangeNotifier implements LogSource {
   }
 
   Future<void> copyContextText() async {
-    final text = buildContextText(state, cliPath: _resolveCli());
+    final text = buildContextText(state, cliPath: _resolveCli(), home: home);
     await Clipboard.setData(ClipboardData(text: text));
     final lines = const LineSplitter().convert(text).length;
     _add(LogEvent(DateTime.now(), LogTag.agent, '会话上下文已复制到剪贴板（$lines 行）'));
@@ -694,13 +700,14 @@ class ControllerController extends ChangeNotifier implements LogSource {
     List<String> args, {
     required Duration timeout,
   }) async {
+    final environment = {...extraEnv, 'TETHER_HOME': home};
     final injected = runner;
-    if (injected != null) return injected(cli, args, timeout);
+    if (injected != null) return injected(cli, args, timeout, environment);
     try {
       return await Process.run(
         cli,
         args,
-        environment: extraEnv,
+        environment: environment,
         includeParentEnvironment: true,
       ).timeout(timeout);
     } on TimeoutException {

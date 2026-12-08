@@ -21,7 +21,11 @@ class FakeHost extends ProcessHost {
   Stream<int> get exits => _exits.stream;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+  Future<void> spawn(
+    String binary,
+    List<String> args,
+    Map<String, String> env,
+  ) async {
     this.args = args;
   }
 
@@ -31,6 +35,20 @@ class FakeHost extends ProcessHost {
   void emit(String line) => _lines.add(HostLine(line, false));
 
   void exitWith(int code) => _exits.add(code);
+}
+
+class _ImmediatePersistManager extends SessionManager {
+  _ImmediatePersistManager({required String home, required FakeHost host})
+    : super(
+        home: home,
+        resolveAgentBinary: () => 'fake/tether-agent',
+        resolveCliBinary: () => 'fake/tether-control',
+        hostFactory: () => host,
+        elevatedHostFactory: (_) => FakeHost(),
+      );
+
+  @override
+  Future<void> persist() async {}
 }
 
 /// 页面内自带滚动区域，较矮窗口下点之前先滚进视口。
@@ -49,7 +67,10 @@ void main() {
 
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async => null);
+        .setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async => null,
+        );
     home = Directory.systemTemp.createTempSync('tether-widget-test');
     host = FakeHost();
     manager = SessionManager(
@@ -61,7 +82,9 @@ void main() {
     );
   });
 
-  testWidgets('create -> manage -> start -> pair code -> filter -> stop', (tester) async {
+  testWidgets('create -> manage -> start -> pair code -> filter -> stop', (
+    tester,
+  ) async {
     // 必须在 binding 的 postTest 之前释放（AgentController 起了 1 秒周期 timer），
     // 所以用 body 内注册的 addTearDown（LIFO，早于全局 tearDown）。
     addTearDown(() {
@@ -89,7 +112,10 @@ void main() {
     expect(find.byKey(const Key('relay-input')), findsOneWidget);
     expect(find.byKey(const Key('start-button')), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('relay-input')), 'ws://127.0.0.1:8091');
+    await tester.enterText(
+      find.byKey(const Key('relay-input')),
+      'ws://127.0.0.1:8091',
+    );
     await tester.pump();
     await _tap(tester, 'start-button');
 
@@ -115,12 +141,16 @@ void main() {
     await _tap(tester, 'copy-pair');
     expect(find.text('已复制'), findsOneWidget);
 
-    host.emit('2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s');
+    host.emit(
+      '2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s',
+    );
     host.emit('  cmd: echo ui-flow');
     await tester.pump();
     expect(find.byKey(const Key('confirm-bar')), findsNothing);
 
-    host.emit('2026-12-05T10:00:01Z EXEC screen id=abc level=1 bytes=99 sha=x 100x100 monitor=0 dur=2ms');
+    host.emit(
+      '2026-12-05T10:00:01Z EXEC screen id=abc level=1 bytes=99 sha=x 100x100 monitor=0 dur=2ms',
+    );
     await tester.pump();
     await _tap(tester, 'chip-cmd');
     expect(manager.sessions.first.agent!.filter, 'cmd');
@@ -138,66 +168,90 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('an unconfigured draft can add another without losing its own form', (tester) async {
-    addTearDown(() {
+  testWidgets(
+    'an unconfigured draft can add another without losing its own form',
+    (tester) async {
+      addTearDown(() {
+        manager.dispose();
+        try {
+          home.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+        }
+      });
+
+      await tester.binding.setSurfaceSize(const Size(1180, 800));
+      await tester.pumpWidget(TetherApp(sessions: manager));
+      await tester.pump();
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+      await _tap(tester, 'new-session-button');
+      expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+      await _tap(tester, 'session-tab-draft-1');
+      await _tap(tester, 'role-agent');
+      await tester.enterText(
+        find.byKey(const Key('relay-input')),
+        'ws://127.0.0.1:8091',
+      );
+      await tester.pump();
+      await _tap(tester, 'session-tab-draft-2');
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+      await _tap(tester, 'session-tab-draft-1');
+      expect(find.byKey(const Key('relay-input')), findsOneWidget);
+      expect(find.text('ws://127.0.0.1:8091'), findsOneWidget);
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'closing the last session opens a draft; closing that draft exits',
+    (tester) async {
+      addTearDown(() {
+        manager.dispose();
+        try {
+          home.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+        }
+      });
+
       manager.dispose();
-      try {
-        home.deleteSync(recursive: true);
-      } on FileSystemException {
-        // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
-      }
-    });
+      manager = _ImmediatePersistManager(home: home.path, host: host);
+      final entry = manager.createAgent(
+        name: 'box',
+        relay: 'ws://127.0.0.1:8091',
+      );
+      var closeRequests = 0;
+      await tester.binding.setSurfaceSize(const Size(1180, 800));
+      await tester.pumpWidget(
+        TetherApp(sessions: manager, onClose: () => closeRequests++),
+      );
+      await tester.pump();
+      expect(find.byKey(Key('session-tab-${entry.id}')), findsOneWidget);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
 
-    await tester.binding.setSurfaceSize(const Size(1180, 800));
-    await tester.pumpWidget(TetherApp(sessions: manager));
-    await tester.pump();
-    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+      await _tap(tester, 'detail-remove');
+      await tester.pumpAndSettle();
+      expect(closeRequests, 0);
+      expect(manager.sessions, isEmpty);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
 
-    await _tap(tester, 'new-session-button');
-    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
-    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
-    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+      await _tap(tester, 'draft-discard-draft-1');
+      expect(closeRequests, 1);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
+      expect(find.byKey(const Key('session-tab-draft-2')), findsNothing);
+      expect(find.byKey(const Key('new-session-button')), findsOneWidget);
 
-    await _tap(tester, 'session-tab-draft-1');
-    await _tap(tester, 'role-agent');
-    await tester.enterText(find.byKey(const Key('relay-input')), 'ws://127.0.0.1:8091');
-    await tester.pump();
-    await _tap(tester, 'session-tab-draft-2');
-    expect(find.byKey(const Key('role-choice')), findsOneWidget);
-
-    await _tap(tester, 'session-tab-draft-1');
-    expect(find.byKey(const Key('relay-input')), findsOneWidget);
-    expect(find.text('ws://127.0.0.1:8091'), findsOneWidget);
-    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
-
-  testWidgets('closing the last draft requests application close without recreating it',
-      (tester) async {
-    addTearDown(() {
-      manager.dispose();
-      try {
-        home.deleteSync(recursive: true);
-      } on FileSystemException {
-        // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
-      }
-    });
-
-    var closeRequests = 0;
-    await tester.binding.setSurfaceSize(const Size(1180, 800));
-    await tester.pumpWidget(TetherApp(sessions: manager, onClose: () => closeRequests++));
-    await tester.pump();
-    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
-
-    await _tap(tester, 'draft-discard-draft-1');
-    expect(closeRequests, 1);
-    expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
-    expect(find.byKey(const Key('session-tab-draft-2')), findsNothing);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

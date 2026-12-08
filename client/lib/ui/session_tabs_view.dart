@@ -15,7 +15,8 @@ import 'session_create_view.dart';
 /// 日志左主位 + 状态卡右栏，底部 26px 状态条。
 ///
 /// 暗色「＋」永远跟在最后一个 tab 后（含草稿，随会话区滚动），点击新增独立
-/// 「新会话」草稿 tab。× 丢弃，切走保留；最后一个标签关闭时退出程序。
+/// 「新会话」草稿 tab。× 丢弃，切走保留；最后一个真实会话关闭后进入创建页，
+/// 没有真实会话时关闭最后一个草稿才退出程序。
 /// 索引「⌄」固定在条右端。零会话由上层保留一个初始草稿。
 class SessionDraft {
   const SessionDraft({required this.id, this.role});
@@ -313,16 +314,16 @@ class _SessionTabsViewState extends State<SessionTabsView> {
                     w: selected ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 8),
                 GestureDetector(
                   key: Key('draft-discard-${draft.id}'),
                   behavior: HitTestBehavior.opaque,
                   onTap: () => widget.onDiscardDraft(draft.id),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Text(
                       '×',
-                      style: C.monoStyle(size: 11, color: C.faint),
+                      style: C.monoStyle(size: 14, color: C.dim),
                     ),
                   ),
                 ),
@@ -387,25 +388,23 @@ class _SessionTabsViewState extends State<SessionTabsView> {
                     color: e.effectiveLong ? C.green : C.amber,
                   ),
                 ),
-                if (!e.live) ...[
-                  const SizedBox(width: 6),
-                  Semantics(
-                    button: true,
-                    label: '移除会话 ${displayName(e)}',
-                    child: GestureDetector(
-                      key: Key('session-close-${e.id}'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _remove(e),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        child: Text(
-                          '×',
-                          style: C.monoStyle(size: 11, color: C.faint),
-                        ),
+                const SizedBox(width: 8),
+                Semantics(
+                  button: true,
+                  label: '关闭会话 ${displayName(e)}',
+                  child: GestureDetector(
+                    key: Key('session-close-${e.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _remove(e),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        '×',
+                        style: C.monoStyle(size: 14, color: C.dim),
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),

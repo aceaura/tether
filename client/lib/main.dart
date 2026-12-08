@@ -84,12 +84,14 @@ Future<void> main() async {
   // 长期被控端会话自动重新启动；临时会话与控制端会话保持已停止（Requirement 1.6）。
   await manager.restore();
 
-  runApp(TetherApp(
-    sessions: manager,
-    onClose: handleClose,
-    onMinimize: window.minimize,
-    onMaximize: window.toggleMaximize,
-  ));
+  runApp(
+    TetherApp(
+      sessions: manager,
+      onClose: handleClose,
+      onMinimize: window.minimize,
+      onMaximize: window.toggleMaximize,
+    ),
+  );
 
   WidgetsBinding.instance.addPostFrameCallback((_) {
     window.attachClose(handleClose);
@@ -132,7 +134,8 @@ class TetherApp extends StatefulWidget {
 }
 
 class _TetherAppState extends State<TetherApp> {
-  final ValueNotifier<List<SessionDraft>> _drafts = ValueNotifier<List<SessionDraft>>([]);
+  final ValueNotifier<List<SessionDraft>> _drafts =
+      ValueNotifier<List<SessionDraft>>([]);
   final ValueNotifier<String?> _selectedDraft = ValueNotifier<String?>(null);
   final ValueNotifier<String?> _selected = ValueNotifier<String?>(null);
 
@@ -171,7 +174,7 @@ class _TetherAppState extends State<TetherApp> {
     if (_drafts.value.any((d) => d.id == id)) _selectedDraft.value = id;
   }
 
-  /// 真实会话被移除后选择相邻项；只有首次启动自动建草稿，之后零标签直接退出。
+  /// 真实会话被移除后选择相邻项；最后一个真实会话关闭后进入新建会话页。
   void _ensureSelection() {
     final m = widget.sessions;
     if (m == null) return;
@@ -188,7 +191,7 @@ class _TetherAppState extends State<TetherApp> {
       _selectedDraft.value = _drafts.value.first.id;
       return;
     }
-    _closeEmpty();
+    _openDraft();
   }
 
   void _closeEmpty() {
@@ -206,12 +209,15 @@ class _TetherAppState extends State<TetherApp> {
     if (_selectedDraft.value == id) {
       _selectedDraft.value = null;
       if (remaining.isNotEmpty) {
-        _selectedDraft.value = remaining[index.clamp(0, remaining.length - 1)].id;
+        _selectedDraft.value =
+            remaining[index.clamp(0, remaining.length - 1)].id;
       } else if (widget.sessions?.sessions.isNotEmpty ?? false) {
         _selected.value = _selected.value ?? widget.sessions!.sessions.first.id;
       }
     }
-    if (remaining.isEmpty && (widget.sessions?.sessions.isEmpty ?? true)) _closeEmpty();
+    if (remaining.isEmpty && (widget.sessions?.sessions.isEmpty ?? true)) {
+      _closeEmpty();
+    }
   }
 
   void _changeDraftRole(String id, ClientRole? role) {
@@ -248,11 +254,13 @@ class _TetherAppState extends State<TetherApp> {
                 onMaximize: widget.onMaximize ?? () {},
                 center: ListenableBuilder(
                   listenable: m,
-                  builder: (context, _) => Text(sessionSummary(m),
-                      key: const Key('title-summary'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: C.monoStyle(size: 11.5, color: C.dim)),
+                  builder: (context, _) => Text(
+                    sessionSummary(m),
+                    key: const Key('title-summary'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: C.monoStyle(size: 11.5, color: C.dim),
+                  ),
                 ),
               ),
               Expanded(
@@ -271,7 +279,9 @@ class _TetherAppState extends State<TetherApp> {
                   onDiscardDraft: _discardDraft,
                   onDraftRoleChanged: _changeDraftRole,
                   onCreated: (draftId, entry) {
-                    _drafts.value = _drafts.value.where((d) => d.id != draftId).toList();
+                    _drafts.value = _drafts.value
+                        .where((d) => d.id != draftId)
+                        .toList();
                     _selected.value = entry.id;
                     _selectedDraft.value = null;
                   },

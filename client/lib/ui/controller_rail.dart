@@ -119,7 +119,7 @@ class _ControllerRailState extends State<ControllerRail> {
               )
             else
               KBtn(
-                '重新连接',
+                s.status == SessionStatus.config ? '建立连接' : '重新连接',
                 c.start,
                 key: const Key('rail-start'),
                 kind: KBtnKind.role,
@@ -242,11 +242,7 @@ class _ControllerRailState extends State<ControllerRail> {
                     children: [
                       Text(
                         '复制上下文给助手即可接管。',
-                        style: C.sansStyle(size: 11.5, color: C.dim),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '含目标与 CLI 入口，不含 relay 密钥。',
+                        maxLines: 1,
                         style: C.sansStyle(size: 11.5, color: C.dim),
                       ),
                       const SizedBox(height: 8),
@@ -287,7 +283,7 @@ class _ControllerRailState extends State<ControllerRail> {
                   )
                 else
                   KBtn(
-                    '重新连接',
+                    s.status == SessionStatus.config ? '建立连接' : '重新连接',
                     c.start,
                     key: const Key('rail-start'),
                     kind: KBtnKind.role,

@@ -185,11 +185,14 @@ void main() {
     'start prefers attaching to the existing sid without pairing again',
     () async {
       final calls = <List<String>>[];
+      final environments = <Map<String, String>>[];
       final c = ControllerController(
         resolveCli: () => 'fake/tether-control',
         home: home.path,
-        runner: (cli, args, timeout) async {
+        extraEnv: const {'TETHER_HOME': 'wrong-home'},
+        runner: (cli, args, timeout, env) async {
           calls.add(args);
+          environments.add(env);
           return ProcessResult(
             0,
             0,
@@ -207,6 +210,7 @@ void main() {
       expect(calls, [
         ['ls', '--json'],
       ]);
+      expect(environments.single['TETHER_HOME'], home.path);
       expect(c.state.status, SessionStatus.paired);
       expect(c.state.sessionName, 'box');
     },
@@ -218,7 +222,7 @@ void main() {
     final c = ControllerController(
       resolveCli: () => 'fake/tether-control',
       home: home.path,
-      runner: (cli, args, timeout) async {
+      runner: (cli, args, timeout, env) async {
         calls.add(args);
         if (args.first == 'ls') return ProcessResult(0, 0, pool, '');
         pool = '[{"sid":"abcdef1234","name":"box","state":"ONLINE","ttl_left_sec":-1,"long":true}]';
@@ -248,7 +252,7 @@ void main() {
       final c = ControllerController(
         resolveCli: () => 'fake/tether-control',
         home: home.path,
-        runner: (cli, args, timeout) async {
+        runner: (cli, args, timeout, env) async {
           calls.add(args);
           if (args.first == 'ls') return ProcessResult(0, 0, '[]', '');
           connects++;
@@ -268,7 +272,8 @@ void main() {
       final other = ControllerController(
         resolveCli: () => 'fake/tether-control',
         home: home.path,
-        runner: (cli, args, timeout) async => ProcessResult(0, 0, '[]', ''),
+        runner: (cli, args, timeout, env) async =>
+            ProcessResult(0, 0, '[]', ''),
       );
       addTearDown(other.dispose);
 
@@ -295,7 +300,7 @@ void main() {
     final c = ControllerController(
       resolveCli: () => 'fake/tether-control',
       home: home.path,
-      runner: (cli, args, timeout) async {
+      runner: (cli, args, timeout, env) async {
         if (args.first == 'ls') return ProcessResult(0, 0, '[]', '');
         connects++;
         return ProcessResult(0, 1, '', 'wss: relay error rate_limited: quota');
