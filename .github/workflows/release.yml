@@ -13,20 +13,21 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./... -count=1
-      - run: bash infra/build.sh "${GITHUB_REF_NAME}" windows
+      - run: bash infra/build.sh "${GITHUB_REF_NAME}"
       - run: (cd dist && sha256sum -c SHA256SUMS)
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
-            dist/tether-agent-windows-* dist/tether-control-daemon-windows-* \
-            dist/tether-control-windows-* \
-            dist/relay-lambda.zip dist/SHA256SUMS infra/install.ps1
+            dist/tether-agent-* dist/tether-control-daemon-* \
+            dist/tether-control-darwin-* dist/tether-control-linux-* dist/tether-control-windows-* \
+            dist/relay-lambda.zip dist/SHA256SUMS infra/install.sh infra/install.ps1
 
   # ---------------------------------------------------------------
   # Tether Desktop installer (multi-session-desktop requirements 7.5 / 7.6).
-  # Releases are Windows-only: macOS / Linux desktop jobs are not built.
+  # CLI binaries ship for all platforms; the desktop installer is Windows-only
+  # (macOS / Linux desktop jobs are not built).
   # TETHER_RELAY is deliberately never set here: no production relay token or
   # region is baked into a published installer.
   # ---------------------------------------------------------------
