@@ -32,7 +32,11 @@ class FakeHost extends ProcessHost {
   int get pid => 4242;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+  Future<void> spawn(
+    String binary,
+    List<String> args,
+    Map<String, String> env,
+  ) async {
     this.args = args;
   }
 
@@ -61,49 +65,46 @@ class _Harness extends StatelessWidget {
   const _Harness({
     required this.manager,
     required this.selected,
-    required this.creating,
-    required this.draftOpen,
-    required this.createRole,
-    required this.draftSeq,
+    required this.drafts,
+    required this.selectedDraft,
     required this.onSelect,
+    required this.onSelectDraft,
     required this.onOpenCreate,
     required this.onDiscardDraft,
     required this.onCreated,
+    required this.onDraftRoleChanged,
   });
 
   final SessionManager manager;
   final ValueNotifier<String?> selected;
-  final ValueNotifier<bool> creating;
-  final ValueNotifier<bool> draftOpen;
-  final ValueNotifier<ClientRole?> createRole;
-  final int Function() draftSeq;
+  final ValueNotifier<List<SessionDraft>> drafts;
+  final ValueNotifier<String?> selectedDraft;
   final ValueChanged<String?> onSelect;
+  final ValueChanged<String> onSelectDraft;
   final VoidCallback onOpenCreate;
-  final VoidCallback onDiscardDraft;
-  final ValueChanged<SessionEntry> onCreated;
+  final ValueChanged<String> onDiscardDraft;
+  final void Function(String draftId, SessionEntry entry) onCreated;
+  final void Function(String draftId, ClientRole? role) onDraftRoleChanged;
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: draftOpen,
-        builder: (context, draftOpen, _) => ValueListenableBuilder<bool>(
-          valueListenable: creating,
-          builder: (context, creating, _) => ValueListenableBuilder<ClientRole?>(
-            valueListenable: createRole,
-            builder: (context, role, _) => ValueListenableBuilder<String?>(
-              valueListenable: selected,
-              builder: (context, sel, _) => SessionTabsView(
-                manager: manager,
-                selectedId: sel,
-                onSelect: onSelect,
-                creating: creating,
-                draftOpen: draftOpen,
-                draftRole: role,
-                draftSeq: draftSeq(),
-                onOpenCreate: onOpenCreate,
-                onDiscardDraft: onDiscardDraft,
-                onCreated: onCreated,
-                onDraftRoleChanged: (r) => createRole.value = r,
-              ),
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<List<SessionDraft>>(
+        valueListenable: drafts,
+        builder: (context, drafts, _) => ValueListenableBuilder<String?>(
+          valueListenable: selectedDraft,
+          builder: (context, draftId, _) => ValueListenableBuilder<String?>(
+            valueListenable: selected,
+            builder: (context, sel, _) => SessionTabsView(
+              manager: manager,
+              selectedId: sel,
+              onSelect: onSelect,
+              drafts: drafts,
+              selectedDraftId: draftId,
+              onSelectDraft: onSelectDraft,
+              onOpenCreate: onOpenCreate,
+              onDiscardDraft: onDiscardDraft,
+              onCreated: onCreated,
+              onDraftRoleChanged: onDraftRoleChanged,
             ),
           ),
         ),
@@ -122,32 +123,38 @@ void main() {
   late HostFactory factory;
   late SessionManager manager;
   late ValueNotifier<String?> selected;
-  late ValueNotifier<bool> creating;
-  late ValueNotifier<bool> draftOpen;
-  late ValueNotifier<ClientRole?> createRole;
+  late ValueNotifier<List<SessionDraft>> drafts;
+  late ValueNotifier<String?> selectedDraft;
   var opened = 0;
   var discarded = 0;
   var draftSeq = 0;
   SessionEntry? created;
 
+  ClientRole? draftRole([String? id]) {
+    final draftId = id ?? selectedDraft.value;
+    for (final draft in drafts.value) {
+      if (draft.id == draftId) return draft.role;
+    }
+    return null;
+  }
+
   SessionManager build() => SessionManager(
-        home: home.path,
-        resolveAgentBinary: () => 'fake/tether-agent',
-        // 控制端没有 CLI：只验状态层，不会发起任何 connect。
-        resolveCliBinary: () => null,
-        hostFactory: factory.call,
-        elevatedHostFactory: factory.elevated,
-        random: Random(11),
-      );
+    home: home.path,
+    resolveAgentBinary: () => 'fake/tether-agent',
+    // 控制端没有 CLI：只验状态层，不会发起任何 connect。
+    resolveCliBinary: () => null,
+    hostFactory: factory.call,
+    elevatedHostFactory: factory.elevated,
+    random: Random(11),
+  );
 
   setUp(() {
     home = Directory.systemTemp.createTempSync('tether-session-tabs');
     factory = HostFactory();
     manager = build();
     selected = ValueNotifier<String?>(null);
-    creating = ValueNotifier<bool>(false);
-    draftOpen = ValueNotifier<bool>(false);
-    createRole = ValueNotifier<ClientRole?>(null);
+    drafts = ValueNotifier<List<SessionDraft>>([]);
+    selectedDraft = ValueNotifier<String?>(null);
     opened = 0;
     discarded = 0;
     draftSeq = 0;
@@ -156,9 +163,8 @@ void main() {
 
   tearDown(() {
     selected.dispose();
-    creating.dispose();
-    draftOpen.dispose();
-    createRole.dispose();
+    drafts.dispose();
+    selectedDraft.dispose();
   });
 
   /// 必须在 binding 的 postTest 之前释放（AgentController 起了 1 秒周期 timer）。
@@ -173,91 +179,158 @@ void main() {
     });
   }
 
-  Future<void> pumpTabs(WidgetTester tester, {Size size = const Size(1400, 900)}) async {
+  void openDraft() {
+    opened++;
+    final draft = SessionDraft(id: 'draft-${++draftSeq}');
+    drafts.value = [...drafts.value, draft];
+    selectedDraft.value = draft.id;
+  }
+
+  void discardDraft(String id) {
+    discarded++;
+    drafts.value = drafts.value.where((d) => d.id != id).toList();
+    if (selectedDraft.value == id) {
+      selectedDraft.value = drafts.value.isEmpty ? null : drafts.value.first.id;
+    }
+  }
+
+  Future<void> pumpTabs(
+    WidgetTester tester, {
+    Size size = const Size(1400, 900),
+  }) async {
     await tester.binding.setSurfaceSize(size);
-    await tester.pumpWidget(MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: _Harness(
-          manager: manager,
-          selected: selected,
-          creating: creating,
-          draftOpen: draftOpen,
-          createRole: createRole,
-          draftSeq: () => draftSeq,
-          onSelect: (id) {
-            creating.value = false;
-            selected.value = id;
-          },
-          onOpenCreate: () {
-            opened++;
-            // 与 main.dart 一致：已有草稿仅选中，不重置身份与表单。
-            if (!draftOpen.value) {
-              draftSeq++;
-              createRole.value = null;
-              draftOpen.value = true;
-            }
-            creating.value = true;
-          },
-          onDiscardDraft: () {
-            discarded++;
-            createRole.value = null;
-            if (manager.sessions.isEmpty) {
-              draftSeq++;
-              selected.value = null;
-              draftOpen.value = true;
-              creating.value = true;
-            } else {
-              draftOpen.value = false;
-              creating.value = false;
-              if (selected.value == null || manager.byId(selected.value!) == null) {
-                selected.value = manager.sessions.first.id;
-              }
-            }
-          },
-          onCreated: (e) {
-            created = e;
-            selected.value = e.id;
-            creating.value = false;
-            draftOpen.value = false;
-            createRole.value = null;
-          },
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: _Harness(
+            manager: manager,
+            selected: selected,
+            drafts: drafts,
+            selectedDraft: selectedDraft,
+            onSelect: (id) {
+              selectedDraft.value = null;
+              selected.value = id;
+            },
+            onSelectDraft: (id) => selectedDraft.value = id,
+            onOpenCreate: openDraft,
+            onDiscardDraft: discardDraft,
+            onCreated: (draftId, e) {
+              created = e;
+              selected.value = e.id;
+              selectedDraft.value = null;
+              drafts.value = drafts.value
+                  .where((d) => d.id != draftId)
+                  .toList();
+            },
+            onDraftRoleChanged: (id, role) {
+              drafts.value = [
+                for (final draft in drafts.value)
+                  if (draft.id == id)
+                    SessionDraft(id: id, role: role)
+                  else
+                    draft,
+              ];
+            },
+          ),
         ),
       ),
-    ));
+    );
     await tester.pump();
   }
 
-  testWidgets('every tab shows index, status dot, name and mode; detail head holds the actions',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
+  testWidgets(
+    'every tab shows index, status dot, name and mode; detail head holds the actions',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091', long: true);
-    selected.value = e.id;
-    await manager.start(e.id);
-    hostOf(factory, 0).emit('[paired] session abcdef1234 established');
-    await tester.pump();
+      final e = manager.createAgent(
+        name: 'box',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      selected.value = e.id;
+      await manager.start(e.id);
+      hostOf(factory, 0).emit('[paired] session abcdef1234 established');
+      await tester.pump();
 
-    final tab = find.byKey(Key('session-tab-${e.id}'));
-    expect(tab, findsOneWidget);
-    expect(find.descendant(of: tab, matching: find.text('1')), findsOneWidget);
-    expect(find.descendant(of: tab, matching: find.text('box')), findsOneWidget);
-    expect(find.descendant(of: tab, matching: find.textContaining('长期')), findsOneWidget);
-    // 元信息在详情头：relay 尾段 + sid 前 8 位。
-    expect(find.textContaining('127.0.0.1:8091'), findsWidgets);
-    expect(find.textContaining('abcdef12'), findsWidgets);
-    // 动作收进详情头与右栏，tab 内不再有行内按钮（key 在 tab 自身手势上）。
-    expect(find.descendant(of: tab, matching: find.byType(GestureDetector)), findsNothing);
-    expect(find.byKey(const Key('detail-restart')), findsOneWidget);
-    expect(find.byKey(const Key('detail-remove')), findsOneWidget);
-    expect(find.byKey(const Key('stop-button')), findsOneWidget);
+      final tab = find.byKey(Key('session-tab-${e.id}'));
+      expect(tab, findsOneWidget);
+      expect(
+        find.descendant(of: tab, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tab, matching: find.text('box')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: tab, matching: find.textContaining('长期')),
+        findsOneWidget,
+      );
+      // 元信息在详情头：relay 尾段 + sid 前 8 位。
+      expect(find.textContaining('127.0.0.1:8091'), findsWidgets);
+      expect(find.textContaining('abcdef12'), findsWidgets);
+      // 存活会话的动作收进详情头与右栏，tab 内不显示移除入口。
+      expect(
+        find.descendant(of: tab, matching: find.byType(GestureDetector)),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('detail-restart')), findsOneWidget);
+      expect(find.byKey(const Key('detail-remove')), findsOneWidget);
+      final head = tester.getRect(find.byKey(const Key('detail-head')));
+      final remove = tester.getRect(find.byKey(const Key('detail-remove')));
+      expect(remove.right, moreOrLessEquals(head.right - 14));
+      expect(find.byKey(const Key('stop-button')), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-  testWidgets('the rail action only touches the selected session', (tester) async {
+  testWidgets(
+    'tabs use contiguous rectangles with separators and a filled selection',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
+
+      final a = manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
+      final b = manager.createAgent(name: 'b', relay: 'ws://127.0.0.1:8091');
+      selected.value = b.id;
+      await tester.pump();
+
+      BoxDecoration decorationOf(SessionEntry e) {
+        final tab = find.byKey(Key('session-tab-${e.id}'));
+        final box = tester.widget<Container>(
+          find.descendant(of: tab, matching: find.byType(Container)).first,
+        );
+        return box.decoration! as BoxDecoration;
+      }
+
+      final inactive = decorationOf(a);
+      final active = decorationOf(b);
+      expect(inactive.color, C.panel);
+      expect(active.color, C.panel2);
+      expect((inactive.border! as Border).right.color, C.line);
+      expect((active.border! as Border).right.color, C.line);
+      expect((active.border! as Border).bottom.color, roleColor(b.role));
+      expect((active.border! as Border).bottom.width, 2);
+      expect(
+        tester.getTopRight(find.byKey(Key('session-tab-${a.id}'))).dx,
+        moreOrLessEquals(
+          tester.getTopLeft(find.byKey(Key('session-tab-${b.id}'))).dx,
+        ),
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('the rail action only touches the selected session', (
+    tester,
+  ) async {
     tearDownInBody();
     await pumpTabs(tester);
 
@@ -282,113 +355,177 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('selecting a tab fills the detail pane and 移除 drops the session', (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
+  testWidgets(
+    'selecting a tab fills the detail pane and 移除 drops the session',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
-    await tester.pump();
-    expect(find.byKey(const Key('detail-name')), findsNothing);
+      final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      await tester.pump();
+      expect(find.byKey(const Key('detail-name')), findsNothing);
 
-    await _tap(tester, find.byKey(Key('session-tab-${e.id}')));
-    expect(selected.value, e.id);
-    expect(find.byKey(const Key('detail-name')), findsOneWidget);
-    expect(find.text('box'), findsWidgets);
+      await _tap(tester, find.byKey(Key('session-tab-${e.id}')));
+      expect(selected.value, e.id);
+      expect(find.byKey(const Key('detail-name')), findsOneWidget);
+      expect(find.text('box'), findsWidgets);
 
-    await _tap(tester, find.byKey(const Key('detail-remove')));
-    expect(manager.sessions, isEmpty);
-    expect(find.byKey(Key('session-tab-${e.id}')), findsNothing);
-    expect(find.byKey(const Key('detail-empty')), findsOneWidget);
-    expect(find.byKey(const Key('empty-title')), findsNothing);
+      await _tap(tester, find.byKey(const Key('detail-remove')));
+      expect(manager.sessions, isEmpty);
+      expect(find.byKey(Key('session-tab-${e.id}')), findsNothing);
+      expect(find.byKey(const Key('detail-empty')), findsOneWidget);
+      expect(find.byKey(const Key('empty-title')), findsNothing);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-  testWidgets('zero sessions keep a selected draft and never render the old empty state',
-      (tester) async {
-    tearDownInBody();
-    draftOpen.value = true;
-    creating.value = true;
-    await pumpTabs(tester);
+  testWidgets(
+    'an unstarted selected tab close removes it without starting it',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    expect(find.byKey(const Key('empty-title')), findsNothing);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(find.byKey(const Key('session-index')), findsNothing);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    expect(
-        find.descendant(
-            of: find.byKey(const Key('session-tab-draft')), matching: find.text('未创建')),
-        findsNothing);
-    expect(find.byKey(const Key('role-agent')), findsOneWidget);
-    expect(find.byKey(const Key('role-controller')), findsOneWidget);
+      final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      selected.value = e.id;
+      await tester.pump();
 
-    // 首个草稿后也保留「＋」，但点击只选中现有草稿，不新增或重置。
-    await _tap(tester, find.byKey(const Key('new-session-button')));
-    expect(opened, 1);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    expect(createRole.value, isNull);
+      await _tap(tester, find.byKey(Key('session-close-${e.id}')));
+      expect(manager.sessions, isEmpty);
+      expect(find.byKey(const Key('detail-empty')), findsOneWidget);
+      expect(factory.hosts.where((h) => h.args.isNotEmpty), isEmpty);
 
-    await _tap(tester, find.byKey(const Key('role-agent')));
-    expect(createRole.value, ClientRole.agent);
-    // 丢弃唯一草稿会重置为一个新草稿，不再回到「还没有会话」。
-    await _tap(tester, find.byKey(const Key('draft-discard')));
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(find.byKey(const Key('role-agent')), findsOneWidget);
-    expect(createRole.value, isNull);
-    expect(find.byKey(const Key('empty-title')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-    await _tap(tester, find.byKey(const Key('role-controller')));
-    expect(createRole.value, ClientRole.controller);
-    await _tap(tester, find.byKey(const Key('draft-discard')));
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(opened, 1);
-    expect(createRole.value, isNull);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
+  testWidgets(
+    'closing an unselected unstarted tab preserves the current selection',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      final a = manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
+      final b = manager.createAgent(
+        name: 'b',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      selected.value = b.id;
+      await tester.pump();
 
-  testWidgets('the dark create plus follows the last tab and scrolls with the strip',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester, size: const Size(900, 700));
-    final cell = find.byKey(const Key('new-session-button'));
-    final plus = tester.widget<Text>(find.descendant(of: cell, matching: find.text('＋')));
-    expect(plus.style?.color, C.dim);
+      await _tap(tester, find.byKey(Key('session-close-${a.id}')));
+      expect(manager.byId(a.id), isNull);
+      expect(manager.byId(b.id), same(b));
+      expect(selected.value, b.id);
+      expect(factory.hosts.where((h) => h.args.isNotEmpty), isEmpty);
 
-    final ids = <String>[];
-    for (var i = 0; i < 6; i++) {
-      ids.add(manager.createAgent(name: 'box$i', relay: 'ws://127.0.0.1:8091').id);
-    }
-    selected.value = ids.first;
-    await tester.pump();
-    final last = find.byKey(Key('session-tab-${ids.last}'));
-    expect(tester.getTopLeft(cell).dx, tester.getTopRight(last).dx + 6);
-    final plusLeft = tester.getTopLeft(cell).dx;
-    final idxAt = tester.getTopLeft(find.byKey(const Key('session-index')));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-    // 「＋」随 tab 区滚动，右侧会话索引保持固定。
-    final hscroll = find.byWidgetPredicate(
-        (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal);
-    await tester.drag(hscroll, const Offset(-400, 0));
-    await tester.pump();
-    expect(tester.getTopLeft(cell).dx, lessThan(plusLeft));
-    expect(tester.getTopLeft(find.byKey(const Key('session-index'))), idxAt);
+  testWidgets(
+    'multiple unconfigured drafts stay independent and the last × does not recreate one',
+    (tester) async {
+      tearDownInBody();
+      openDraft();
+      await pumpTabs(tester);
 
-    await _tap(tester, cell);
-    await tester.pump();
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    expect(cell, findsNothing);
+      expect(find.byKey(const Key('empty-title')), findsNothing);
+      expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+      expect(find.byKey(const Key('session-index')), findsNothing);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+      expect(find.byKey(const Key('role-agent')), findsOneWidget);
+      expect(find.byKey(const Key('role-controller')), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      // 第一张草稿尚未选身份，也能新增第二张；两张角色互不影响。
+      await _tap(tester, find.byKey(const Key('new-session-button')));
+      expect(opened, 2);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+      expect(draftRole('draft-1'), isNull);
+      expect(draftRole('draft-2'), isNull);
 
-  testWidgets('the button grows a single selected draft; a tab click keeps the draft',
-      (tester) async {
+      await _tap(tester, find.byKey(const Key('role-agent')));
+      expect(draftRole('draft-2'), ClientRole.agent);
+      expect(draftRole('draft-1'), isNull);
+      await _tap(tester, find.byKey(const Key('session-tab-draft-1')));
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
+      await _tap(tester, find.byKey(const Key('session-tab-draft-2')));
+      expect(find.byKey(const Key('relay-input')), findsOneWidget);
+
+      // 关闭未选中的第一张不打断第二张；最后一张关闭后由应用层退出，不自动补草稿。
+      await _tap(tester, find.byKey(const Key('draft-discard-draft-1')));
+      expect(selectedDraft.value, 'draft-2');
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+      await _tap(tester, find.byKey(const Key('draft-discard-draft-2')));
+      expect(find.byKey(const Key('session-tab-draft-2')), findsNothing);
+      expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+      expect(drafts.value, isEmpty);
+      expect(opened, 2);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'the dark create plus follows the last tab and scrolls with the strip',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester, size: const Size(900, 700));
+      final cell = find.byKey(const Key('new-session-button'));
+      final plus = tester.widget<Text>(
+        find.descendant(of: cell, matching: find.text('＋')),
+      );
+      expect(plus.style?.color, C.dim);
+
+      final ids = <String>[];
+      for (var i = 0; i < 6; i++) {
+        ids.add(
+          manager.createAgent(name: 'box$i', relay: 'ws://127.0.0.1:8091').id,
+        );
+      }
+      selected.value = ids.first;
+      await tester.pump();
+      final last = find.byKey(Key('session-tab-${ids.last}'));
+      expect(
+        tester.getTopLeft(cell).dx,
+        moreOrLessEquals(tester.getTopRight(last).dx),
+      );
+      final plusLeft = tester.getTopLeft(cell).dx;
+      expect(find.byKey(const Key('session-index')), findsNothing);
+
+      // 「＋」随 tab 区滚动。
+      final hscroll = find.byWidgetPredicate(
+        (w) =>
+            w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
+      );
+      await tester.drag(hscroll, const Offset(-400, 0));
+      await tester.pump();
+      expect(tester.getTopLeft(cell).dx, lessThan(plusLeft));
+
+      await _tap(tester, cell);
+      await tester.pump();
+      final draft = find.byKey(const Key('session-tab-draft-1'));
+      expect(draft, findsOneWidget);
+      expect(cell, findsOneWidget);
+      expect(
+        tester.getTopLeft(cell).dx,
+        moreOrLessEquals(tester.getTopRight(draft).dx, epsilon: 0.001),
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('the button adds independent drafts and a tab click keeps them', (
+    tester,
+  ) async {
     tearDownInBody();
     await pumpTabs(tester);
     final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
@@ -397,29 +534,41 @@ void main() {
 
     await _tap(tester, find.byKey(const Key('new-session-button')));
     expect(opened, 1);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
     expect(find.byKey(const Key('role-agent')), findsOneWidget);
     expect(find.byKey(const Key('detail-name')), findsNothing);
     // 草稿是唯一选中 tab。
-    final draft = tester.widget<Semantics>(find.ancestor(
-        of: find.byKey(const Key('session-tab-draft')),
-        matching: find.byType(Semantics)).first);
+    final draft = tester.widget<Semantics>(
+      find
+          .ancestor(
+            of: find.byKey(const Key('session-tab-draft-1')),
+            matching: find.byType(Semantics),
+          )
+          .first,
+    );
     expect(draft.properties.selected, isTrue);
 
-    // 草稿存在时隐藏「＋」，不可能再创建或重置第二个草稿。
+    // 再次点「＋」新增第二张草稿；第一张的身份与表单仍独立保留。
     await _tap(tester, find.byKey(const Key('role-agent')));
-    expect(createRole.value, ClientRole.agent);
+    expect(draftRole(), ClientRole.agent);
     expect(find.byKey(const Key('role-choice')), findsNothing);
-    expect(find.byKey(const Key('new-session-button')), findsNothing);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    expect(createRole.value, ClientRole.agent);
+    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+    await _tap(tester, find.byKey(const Key('new-session-button')));
+    expect(opened, 2);
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+    expect(draftRole('draft-1'), ClientRole.agent);
+    expect(draftRole(), isNull);
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
 
-    // 切到真实会话：详情回来，草稿 tab 保留；点草稿可切回。
+    // 切到真实会话：详情回来，两张草稿都保留；点第一张可切回原表单。
     await _tap(tester, find.byKey(Key('session-tab-${e.id}')));
     expect(selected.value, e.id);
     expect(find.byKey(const Key('detail-name')), findsOneWidget);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
-    await _tap(tester, find.byKey(const Key('session-tab-draft')));
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+    await _tap(tester, find.byKey(const Key('session-tab-draft-1')));
     expect(find.byKey(const Key('detail-name')), findsNothing);
     expect(find.byKey(const Key('agent-name-input')), findsOneWidget);
 
@@ -427,68 +576,89 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('the draft name follows the role color and × discards with fallback',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
-    selected.value = e.id;
-    await tester.pump();
+  testWidgets(
+    'the draft name follows its role color and × discards with fallback',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
+      final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      selected.value = e.id;
+      await tester.pump();
 
-    Text draftName() => tester.widget<Text>(find.descendant(
-        of: find.byKey(const Key('session-tab-draft')), matching: find.text('新会话')));
+      Text draftName() => tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('session-tab-draft-1')),
+          matching: find.text('新会话'),
+        ),
+      );
 
-    await _tap(tester, find.byKey(const Key('new-session-button')));
-    expect(draftName().style?.color, C.faint);
-    await _tap(tester, find.byKey(const Key('role-agent')));
-    expect(draftName().style?.color, roleColor(ClientRole.agent));
-    // 表单里返回重选身份 → 中性色。
-    await _tap(tester, find.byKey(const Key('role-back')));
-    expect(createRole.value, isNull);
-    expect(draftName().style?.color, C.faint);
-    await _tap(tester, find.byKey(const Key('role-controller')));
-    expect(draftName().style?.color, roleColor(ClientRole.controller));
+      await _tap(tester, find.byKey(const Key('new-session-button')));
+      expect(draftName().style?.color, C.faint);
+      await _tap(tester, find.byKey(const Key('role-agent')));
+      expect(draftName().style?.color, roleColor(ClientRole.agent));
+      // 表单里返回重选身份 → 中性色。
+      await _tap(tester, find.byKey(const Key('role-back')));
+      expect(draftRole(), isNull);
+      expect(draftName().style?.color, C.faint);
+      await _tap(tester, find.byKey(const Key('role-controller')));
+      expect(draftName().style?.color, roleColor(ClientRole.controller));
 
-    // × 丢弃：草稿消失，回落到第一条真实会话。
-    await _tap(tester, find.byKey(const Key('draft-discard')));
-    expect(discarded, 1);
-    expect(find.byKey(const Key('session-tab-draft')), findsNothing);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(find.byKey(const Key('detail-name')), findsOneWidget);
-    expect(selected.value, e.id);
+      // × 丢弃：草稿消失，回落到第一条真实会话。
+      await _tap(tester, find.byKey(const Key('draft-discard-draft-1')));
+      expect(discarded, 1);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
+      expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+      expect(find.byKey(const Key('detail-name')), findsOneWidget);
+      expect(selected.value, e.id);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-  testWidgets('a successful create converts the draft tab into the real session tab',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
+  testWidgets(
+    'a successful create converts only its own draft and preserves the others',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    await _tap(tester, find.byKey(const Key('new-session-button')));
-    await _tap(tester, find.byKey(const Key('role-agent')));
-    await tester.enterText(find.byKey(const Key('relay-input')), 'ws://127.0.0.1:8091');
-    await tester.pump();
-    await _tap(tester, find.byKey(const Key('start-button')));
+      await _tap(tester, find.byKey(const Key('new-session-button')));
+      await _tap(tester, find.byKey(const Key('role-agent')));
+      await tester.enterText(
+        find.byKey(const Key('relay-input')),
+        'ws://127.0.0.1:8091',
+      );
+      await tester.pump();
+      await _tap(tester, find.byKey(const Key('new-session-button')));
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+      expect(find.byKey(const Key('role-choice')), findsOneWidget);
+      await _tap(tester, find.byKey(const Key('session-tab-draft-1')));
+      expect(find.text('ws://127.0.0.1:8091'), findsOneWidget);
+      await _tap(tester, find.byKey(const Key('start-button')));
 
-    expect(created, isNotNull);
-    expect(find.byKey(const Key('session-tab-draft')), findsNothing);
-    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
-    expect(find.byKey(Key('session-tab-${created!.id}')), findsOneWidget);
-    expect(selected.value, created!.id);
-    expect(find.byKey(const Key('detail-name')), findsOneWidget);
+      expect(created, isNotNull);
+      expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
+      expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+      expect(find.byKey(const Key('new-session-button')), findsOneWidget);
+      expect(find.byKey(Key('session-tab-${created!.id}')), findsOneWidget);
+      expect(selected.value, created!.id);
+      expect(find.byKey(const Key('detail-name')), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
-  testWidgets('keyboard Left / Right / Home / End move the selection', (tester) async {
+  testWidgets('keyboard Left / Right / Home / End move the selection', (
+    tester,
+  ) async {
     tearDownInBody();
     await pumpTabs(tester);
     final ids = <String>[];
     for (var i = 0; i < 3; i++) {
-      ids.add(manager.createAgent(name: 'k$i', relay: 'ws://127.0.0.1:8091').id);
+      ids.add(
+        manager.createAgent(name: 'k$i', relay: 'ws://127.0.0.1:8091').id,
+      );
     }
     selected.value = ids[1];
     await tester.pump();
@@ -511,97 +681,107 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('the index menu lists every session and selects one', (tester) async {
+  testWidgets(
+    'quota lives in the status bar and the budget warnbar appears after three creates',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
+
+      expect(find.byKey(const Key('quota-hint')), findsOneWidget);
+      expect(find.byKey(const Key('quota-risk')), findsNothing);
+
+      manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
+      manager.createAgent(name: 'b', relay: 'ws://127.0.0.1:8091');
+      // 预算 warnbar 挂在选中会话的详情区。
+      selected.value = manager.sessions.first.id;
+      await tester.pump();
+      expect(find.byKey(const Key('quota-risk')), findsNothing);
+
+      manager.createController(name: 'prod', code: 'ABCD-1234');
+      await tester.pump();
+      expect(find.byKey(const Key('quota-risk')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('the log pane sits left of the 256px rail for both roles', (
+    tester,
+  ) async {
     tearDownInBody();
     await pumpTabs(tester);
-    final a = manager.createAgent(name: 'alpha', relay: 'ws://127.0.0.1:8091');
-    final b = manager.createController(name: 'beta', code: 'ABCD-1234');
+
+    final a = manager.createAgent(
+      name: 'alpha',
+      relay: 'ws://127.0.0.1:8091',
+      long: true,
+    );
     selected.value = a.id;
     await tester.pump();
-
-    await _tap(tester, find.byKey(const Key('session-index')));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('被控端 alpha'), findsOneWidget);
-    expect(find.textContaining('控制端 beta'), findsOneWidget);
-    await tester.tap(find.textContaining('控制端 beta'));
-    await tester.pumpAndSettle();
-    expect(selected.value, b.id);
-
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
-
-  testWidgets('quota lives in the status bar and the budget warnbar appears after three creates',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
-
-    expect(find.byKey(const Key('quota-hint')), findsOneWidget);
-    expect(find.byKey(const Key('quota-risk')), findsNothing);
-
-    manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
-    manager.createAgent(name: 'b', relay: 'ws://127.0.0.1:8091');
-    // 预算 warnbar 挂在选中会话的详情区。
-    selected.value = manager.sessions.first.id;
-    await tester.pump();
-    expect(find.byKey(const Key('quota-risk')), findsNothing);
-
-    manager.createController(name: 'prod', code: 'ABCD-1234');
-    await tester.pump();
-    expect(find.byKey(const Key('quota-risk')), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
-
-  testWidgets('the log pane sits left of the 256px rail for both roles', (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
-
-    final a = manager.createAgent(name: 'alpha', relay: 'ws://127.0.0.1:8091', long: true);
-    selected.value = a.id;
-    await tester.pump();
-    expect(tester.getTopLeft(find.byType(LogView)).dx,
-        lessThan(tester.getTopLeft(find.byType(Rail)).dx));
+    expect(
+      tester.getTopLeft(find.byType(LogView)).dx,
+      lessThan(tester.getTopLeft(find.byType(Rail)).dx),
+    );
     expect(tester.getSize(find.byType(Rail)).width, kSessionRailWidth);
 
-    final c = manager.createController(name: 'beta', code: 'ABCD-1234');
+    final c = manager.createController(
+      name: 'beta',
+      code: 'ABCD-1234',
+      sid: 'abcdef1234',
+    );
     selected.value = c.id;
     await tester.pump();
-    expect(tester.getTopLeft(find.byType(LogView)).dx,
-        lessThan(tester.getTopLeft(find.byType(ControllerRail)).dx));
-    expect(tester.getSize(find.byType(ControllerRail)).width, kSessionRailWidth);
+    expect(find.byKey(const Key('detail-start')), findsOneWidget);
+    expect(find.byKey(const Key('detail-attach')), findsNothing);
+    expect(find.text('按 sid 接管'), findsNothing);
+    expect(
+      tester.getTopLeft(find.byType(LogView)).dx,
+      lessThan(tester.getTopLeft(find.byType(ControllerRail)).dx),
+    );
+    expect(
+      tester.getSize(find.byType(ControllerRail)).width,
+      kSessionRailWidth,
+    );
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
 
-  testWidgets('a rate-limited session shows a cooldown warnbar until the next pair code',
-      (tester) async {
-    tearDownInBody();
-    await pumpTabs(tester);
+  testWidgets(
+    'a rate-limited session shows a cooldown warnbar until the next pair code',
+    (tester) async {
+      tearDownInBody();
+      await pumpTabs(tester);
 
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091', long: true);
-    selected.value = e.id;
-    await manager.start(e.id);
-    await tester.pump();
-    expect(find.byKey(const Key('detail-cooldown')), findsNothing);
+      final e = manager.createAgent(
+        name: 'box',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      selected.value = e.id;
+      await manager.start(e.id);
+      await tester.pump();
+      expect(find.byKey(const Key('detail-cooldown')), findsNothing);
 
-    hostOf(factory, 0).emit('[pair] relay quota/auth window: '
-        'wss: relay error rate_limited: quota (waiting 10m0s, not exiting)');
-    await tester.pump();
-    expect(e.agent!.state.status, SessionStatus.retrying);
-    expect(find.byKey(const Key('detail-cooldown')), findsOneWidget);
-    expect(find.textContaining('冷却'), findsWidgets);
+      hostOf(factory, 0).emit(
+        '[pair] relay quota/auth window: '
+        'wss: relay error rate_limited: quota (waiting 10m0s, not exiting)',
+      );
+      await tester.pump();
+      expect(e.agent!.state.status, SessionStatus.retrying);
+      expect(find.byKey(const Key('detail-cooldown')), findsOneWidget);
+      expect(find.textContaining('冷却'), findsWidgets);
 
-    // 下一轮配对码出现即解除冷却。
-    hostOf(factory, 0).emit('  PAIR CODE:  ABCD-1234');
-    await tester.pump();
-    await tester.pump();
-    expect(e.agent!.state.cooldownUntil, isNull);
-    expect(find.byKey(const Key('detail-cooldown')), findsNothing);
+      // 下一轮配对码出现即解除冷却。
+      hostOf(factory, 0).emit('  PAIR CODE:  ABCD-1234');
+      await tester.pump();
+      await tester.pump();
+      expect(e.agent!.state.cooldownUntil, isNull);
+      expect(find.byKey(const Key('detail-cooldown')), findsNothing);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

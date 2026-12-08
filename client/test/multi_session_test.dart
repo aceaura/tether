@@ -25,7 +25,11 @@ class FakeHost extends ProcessHost {
   int get pid => 4242;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+  Future<void> spawn(
+    String binary,
+    List<String> args,
+    Map<String, String> env,
+  ) async {
     this.args = args;
   }
 
@@ -75,119 +79,216 @@ void main() {
     }
   });
 
-  test('two agent and two controller sessions coexist without interfering', () async {
-    final a1 = manager.createAgent(name: 'a1', relay: 'ws://127.0.0.1:8091');
-    final a2 = manager.createAgent(name: 'a2', relay: 'ws://127.0.0.1:8091', long: true);
-    final c1 = manager.createController(name: 'c1', code: 'ABCD-1234');
-    final c2 = manager.createController(name: 'c2', code: 'EFGH-5678');
-    await manager.start(a1.id);
-    await manager.start(a2.id);
+  test(
+    'two agent and two controller sessions coexist without interfering',
+    () async {
+      final a1 = manager.createAgent(name: 'a1', relay: 'ws://127.0.0.1:8091');
+      final a2 = manager.createAgent(
+        name: 'a2',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      final c1 = manager.createController(name: 'c1', code: 'ABCD-1234');
+      final c2 = manager.createController(name: 'c2', code: 'EFGH-5678');
+      await manager.start(a1.id);
+      await manager.start(a2.id);
 
-    expect(manager.sessions.length, 4);
-    expect(manager.sessions.where((e) => e.isAgent).length, 2);
-    expect(manager.sessions.where((e) => !e.isAgent).length, 2);
-    expect(manager.liveCount, 2);
+      expect(manager.sessions.length, 4);
+      expect(manager.sessions.where((e) => e.isAgent).length, 2);
+      expect(manager.sessions.where((e) => !e.isAgent).length, 2);
+      expect(manager.liveCount, 2);
 
-    // 每条被控端会话有自己的 home、状态镜像与提权目录。
-    expect(a1.agent!.agentHome, isNot(a2.agent!.agentHome));
-    expect(a1.agent!.agentHome, p.join(home.path, 'agents', a1.id));
-    expect(a2.agent!.agentHome, p.join(home.path, 'agents', a2.id));
-    expect(File(p.join(home.path, 'ui-${a1.id}-state.json')).existsSync(), isTrue);
-    expect(File(p.join(home.path, 'ui-${a2.id}-state.json')).existsSync(), isTrue);
+      // 每条被控端会话有自己的 home、状态镜像与提权目录。
+      expect(a1.agent!.agentHome, isNot(a2.agent!.agentHome));
+      expect(a1.agent!.agentHome, p.join(home.path, 'agents', a1.id));
+      expect(a2.agent!.agentHome, p.join(home.path, 'agents', a2.id));
+      expect(
+        File(p.join(home.path, 'ui-${a1.id}-state.json')).existsSync(),
+        isTrue,
+      );
+      expect(
+        File(p.join(home.path, 'ui-${a2.id}-state.json')).existsSync(),
+        isTrue,
+      );
 
-    // 控制端审计文件按 sid 派生，两条会话互不混杂。
-    c1.controller!.state.sid = 'aaaaaaaa1111';
-    c2.controller!.state.sid = 'bbbbbbbb2222';
-    expect(p.basename(c1.controller!.auditPath), 'client-audit-aaaaaaaa.log');
-    expect(p.basename(c2.controller!.auditPath), 'client-audit-bbbbbbbb.log');
+      // 控制端审计文件按 sid 派生，两条会话互不混杂。
+      c1.controller!.state.sid = 'aaaaaaaa1111';
+      c2.controller!.state.sid = 'bbbbbbbb2222';
+      expect(p.basename(c1.controller!.auditPath), 'client-audit-aaaaaaaa.log');
+      expect(p.basename(c2.controller!.auditPath), 'client-audit-bbbbbbbb.log');
 
-    // 一条被控端会话进入冷却，另一条不受影响（Requirement 1.8）。
-    factory.hosts[0].emit('[pair] relay quota/auth window: '
-        'wss: relay error rate_limited: quota (waiting 10m0s, not exiting)');
-    await Future<void>.delayed(Duration.zero);
-    expect(a1.agent!.state.status, SessionStatus.retrying);
-    expect(a1.agent!.state.cooldownUntil, isNotNull);
-    expect(cooldownText(a1), isNotNull);
-    expect(a2.agent!.state.cooldownUntil, isNull);
-    expect(cooldownText(a2), isNull);
-    expect(c1.controller!.state.cooldownUntil, isNull);
-  });
+      // 一条被控端会话进入冷却，另一条不受影响（Requirement 1.8）。
+      factory.hosts[0].emit(
+        '[pair] relay quota/auth window: '
+        'wss: relay error rate_limited: quota (waiting 10m0s, not exiting)',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(a1.agent!.state.status, SessionStatus.retrying);
+      expect(a1.agent!.state.cooldownUntil, isNotNull);
+      expect(cooldownText(a1), isNotNull);
+      expect(a2.agent!.state.cooldownUntil, isNull);
+      expect(cooldownText(a2), isNull);
+      expect(c1.controller!.state.cooldownUntil, isNull);
+    },
+  );
 
-  test('the tray menu lists every session with exactly one action each', () async {
-    final a1 = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
-    final a2 = manager.createAgent(name: 'keeper', relay: 'ws://127.0.0.1:8091', long: true);
-    final c1 = manager.createController(name: 'prod', code: 'ABCD-1234');
-    final c2 = manager.createController(name: 'stage', code: 'EFGH-5678');
-    await manager.start(a1.id);
+  test(
+    'the tray menu lists every session with exactly one action each',
+    () async {
+      final a1 = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      final a2 = manager.createAgent(
+        name: 'keeper',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      final c1 = manager.createController(name: 'prod', code: 'ABCD-1234');
+      final c2 = manager.createController(name: 'stage', code: 'EFGH-5678');
+      await manager.start(a1.id);
 
-    final entries = buildTrayEntries(manager);
-    expect(entries.first.action, 'status');
-    expect(entries.first.enabled, isFalse);
-    expect(entries[1].action, 'show');
-    expect(entries[1].separatorBefore, isTrue);
-    expect(entries.last.action, 'quit');
-    expect(entries.last.separatorBefore, isTrue);
+      final entries = buildTrayEntries(manager);
+      expect(entries.first.action, 'status');
+      expect(entries.first.enabled, isFalse);
+      expect(entries[1].action, 'show');
+      expect(entries[1].separatorBefore, isTrue);
+      expect(entries.last.action, 'quit');
+      expect(entries.last.separatorBefore, isTrue);
 
-    final actions = entries.map((e) => e.action).toList();
-    expect(actions.where((a) => a.startsWith('info:')).length, 4);
-    expect(actions, containsAllInOrder([
-      'info:${a1.id}',
-      'stop:${a1.id}',
-      'info:${a2.id}',
-      'start:${a2.id}',
-      'info:${c1.id}',
-      'start:${c1.id}',
-      'info:${c2.id}',
-      'start:${c2.id}',
-    ]));
-    // 存活会话给「停止」，未存活的给「启动」；每条会话只有一个动作。
-    expect(actions.where((a) => a.endsWith(a1.id)).length, 2);
-    expect(entries.firstWhere((e) => e.action == 'stop:${a1.id}').label, contains('停止'));
-    expect(entries.firstWhere((e) => e.action == 'start:${c2.id}').label, contains('启动'));
-  });
+      final actions = entries.map((e) => e.action).toList();
+      expect(actions.where((a) => a.startsWith('info:')).length, 4);
+      expect(
+        actions,
+        containsAllInOrder([
+          'info:${a1.id}',
+          'stop:${a1.id}',
+          'info:${a2.id}',
+          'start:${a2.id}',
+          'info:${c1.id}',
+          'start:${c1.id}',
+          'info:${c2.id}',
+          'start:${c2.id}',
+        ]),
+      );
+      // 存活会话给「停止」，未存活的给「启动」；每条会话只有一个动作。
+      expect(actions.where((a) => a.endsWith(a1.id)).length, 2);
+      expect(
+        entries.firstWhere((e) => e.action == 'stop:${a1.id}').label,
+        contains('停止'),
+      );
+      expect(
+        entries.firstWhere((e) => e.action == 'start:${c2.id}').label,
+        contains('启动'),
+      );
+    },
+  );
 
-  test('a rate-limited connect backs off and retries only this session', () async {
+  test(
+    'start prefers attaching to the existing sid without pairing again',
+    () async {
+      final calls = <List<String>>[];
+      final c = ControllerController(
+        resolveCli: () => 'fake/tether-control',
+        home: home.path,
+        runner: (cli, args, timeout) async {
+          calls.add(args);
+          return ProcessResult(
+            0,
+            0,
+            '[{"sid":"abcdef1234","name":"box","state":"ONLINE","ttl_left_sec":-1,"long":true}]',
+            '',
+          );
+        },
+      );
+      addTearDown(c.dispose);
+      c.state.code = 'ABCD-1234';
+      c.state.sid = 'abcdef1234';
+
+      await c.start();
+
+      expect(calls, [
+        ['ls', '--json'],
+      ]);
+      expect(c.state.status, SessionStatus.paired);
+      expect(c.state.sessionName, 'box');
+    },
+  );
+
+  test('start falls back to pairing when the previous sid is gone', () async {
     final calls = <List<String>>[];
-    var connects = 0;
+    var pool = '[]';
     final c = ControllerController(
       resolveCli: () => 'fake/tether-control',
       home: home.path,
       runner: (cli, args, timeout) async {
         calls.add(args);
-        if (args.first == 'ls') return ProcessResult(0, 0, '[]', '');
-        connects++;
-        if (connects == 1) {
-          return ProcessResult(
-              0, 1, '', 'wss: relay error rate_limited: too many attempts from this IP');
-        }
+        if (args.first == 'ls') return ProcessResult(0, 0, pool, '');
+        pool = '[{"sid":"abcdef1234","name":"box","state":"ONLINE","ttl_left_sec":-1,"long":true}]';
         return ProcessResult(0, 0, 'connected: box (sid abcdef1234)\n', '');
       },
-      cooldownBackoff: (_) => const Duration(milliseconds: 20),
     );
     addTearDown(c.dispose);
-    final other = ControllerController(
-      resolveCli: () => 'fake/tether-control',
-      home: home.path,
-      runner: (cli, args, timeout) async => ProcessResult(0, 0, '[]', ''),
-    );
-    addTearDown(other.dispose);
-
     c.state.code = 'ABCD-1234';
+    c.state.sid = 'deadbeef';
+
     await c.start();
 
-    // 第一次被限流：进入冷却而不是立刻失败，也不影响另一条会话。
-    expect(c.state.status, SessionStatus.retrying);
-    expect(c.state.cooldownUntil, isNotNull);
-    expect(c.state.errorText, contains('冷却'));
-    expect(other.state.cooldownUntil, isNull);
-    expect(other.state.status, SessionStatus.config);
-
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(calls.where((a) => a.first == 'connect').length, 2);
+    expect(calls.map((a) => a.first), ['ls', 'connect', 'ls']);
+    expect(
+      calls.where((a) => a.first == 'connect').single,
+      contains('ABCD-1234'),
+    );
+    expect(c.state.status, SessionStatus.paired);
     expect(c.state.sid, 'abcdef1234');
-    expect(c.state.cooldownUntil, isNull);
-    expect(other.state.cooldownUntil, isNull);
   });
+
+  test(
+    'a rate-limited connect backs off and retries only this session',
+    () async {
+      final calls = <List<String>>[];
+      var connects = 0;
+      final c = ControllerController(
+        resolveCli: () => 'fake/tether-control',
+        home: home.path,
+        runner: (cli, args, timeout) async {
+          calls.add(args);
+          if (args.first == 'ls') return ProcessResult(0, 0, '[]', '');
+          connects++;
+          if (connects == 1) {
+            return ProcessResult(
+              0,
+              1,
+              '',
+              'wss: relay error rate_limited: too many attempts from this IP',
+            );
+          }
+          return ProcessResult(0, 0, 'connected: box (sid abcdef1234)\n', '');
+        },
+        cooldownBackoff: (_) => const Duration(milliseconds: 20),
+      );
+      addTearDown(c.dispose);
+      final other = ControllerController(
+        resolveCli: () => 'fake/tether-control',
+        home: home.path,
+        runner: (cli, args, timeout) async => ProcessResult(0, 0, '[]', ''),
+      );
+      addTearDown(other.dispose);
+
+      c.state.code = 'ABCD-1234';
+      await c.start();
+
+      // 第一次被限流：进入冷却而不是立刻失败，也不影响另一条会话。
+      expect(c.state.status, SessionStatus.retrying);
+      expect(c.state.cooldownUntil, isNotNull);
+      expect(c.state.errorText, contains('冷却'));
+      expect(other.state.cooldownUntil, isNull);
+      expect(other.state.status, SessionStatus.config);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(calls.where((a) => a.first == 'connect').length, 2);
+      expect(c.state.sid, 'abcdef1234');
+      expect(c.state.cooldownUntil, isNull);
+      expect(other.state.cooldownUntil, isNull);
+    },
+  );
 
   test('cooldown retries stop after the bounded attempt budget', () async {
     var connects = 0;

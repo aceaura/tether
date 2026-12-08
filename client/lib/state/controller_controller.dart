@@ -17,7 +17,10 @@ import 'state_mirror.dart';
 
 /// 替换 `Process.run` 的注入点（测试用）；返回 null 表示超时或无法启动。
 typedef CliRunner = Future<ProcessResult?> Function(
-    String cli, List<String> args, Duration timeout);
+  String cli,
+  List<String> args,
+  Duration timeout,
+);
 
 /// Controller role: pairs with a remote agent through the `tether-control` CLI and
 /// mirrors the daemon's audit log, so both ends of a session read the same way.
@@ -35,9 +38,9 @@ class ControllerController extends ChangeNotifier implements LogSource {
     this.runner,
     Duration Function(int attempt)? cooldownBackoff,
     this.maxCooldownRetries = 5,
-  })  : _resolveCli = resolveCli ?? resolveCliBinary,
-        _cooldownBackoff = cooldownBackoff ?? _defaultCooldownBackoff,
-        home = home ?? tetherHome() {
+  }) : _resolveCli = resolveCli ?? resolveCliBinary,
+       _cooldownBackoff = cooldownBackoff ?? _defaultCooldownBackoff,
+       home = home ?? tetherHome() {
     state.relayPreset = relayDefine.isNotEmpty;
     if (relayDefine.isNotEmpty) state.relay = relayDefine;
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
@@ -58,7 +61,9 @@ class ControllerController extends ChangeNotifier implements LogSource {
 
   static Duration _defaultCooldownBackoff(int attempt) {
     final nominal = const Duration(seconds: 30) * (1 << attempt.clamp(0, 5));
-    return nominal > const Duration(minutes: 10) ? const Duration(minutes: 10) : nominal;
+    return nominal > const Duration(minutes: 10)
+        ? const Duration(minutes: 10)
+        : nominal;
   }
 
   /// 连接超时（Go duration 文本，如 `90s` / `2m`）；解析失败时退回 90s。
@@ -119,12 +124,19 @@ class ControllerController extends ChangeNotifier implements LogSource {
   /// 每条会话的审计文件由 sid 派生（Requirement 5.1）；还没有 sid 时只能指向
   /// daemon 级的 `client-audit.log`，而它不属于任何一条会话（此时不 tail）。
   String get auditPath => p.join(
-      home, state.sid.isEmpty ? 'client-audit.log' : 'client-audit-${sid8(state.sid)}.log');
+    home,
+    state.sid.isEmpty
+        ? 'client-audit.log'
+        : 'client-audit-${sid8(state.sid)}.log',
+  );
 
   /// 展示用的 sid 前 8 位（已配对时）。
   String get sidShort => sid8(state.sid);
 
-  static final _connected = RegExp(r'^connected: (\S+) \(sid (\S+)\)$', multiLine: true);
+  static final _connected = RegExp(
+    r'^connected: (\S+) \(sid (\S+)\)$',
+    multiLine: true,
+  );
 
   bool get live =>
       state.status == SessionStatus.starting ||
@@ -135,13 +147,17 @@ class ControllerController extends ChangeNotifier implements LogSource {
   @override
   List<LogEvent> get filteredLogs => filter == 'all'
       ? logs
-      : logs.where((e) => switch (filter) {
-          'cmd' => e.tag == LogTag.cmd || e.tag == LogTag.result,
-          'screen' => e.tag == LogTag.screen,
-          'input' => e.tag == LogTag.input,
-          'warn' => e.tag == LogTag.warn || e.tag == LogTag.err,
-          _ => true,
-        }).toList();
+      : logs
+            .where(
+              (e) => switch (filter) {
+                'cmd' => e.tag == LogTag.cmd || e.tag == LogTag.result,
+                'screen' => e.tag == LogTag.screen,
+                'input' => e.tag == LogTag.input,
+                'warn' => e.tag == LogTag.warn || e.tag == LogTag.err,
+                _ => true,
+              },
+            )
+            .toList();
 
   @override
   void setFilter(String f) {
@@ -150,6 +166,9 @@ class ControllerController extends ChangeNotifier implements LogSource {
   }
 
   Future<void> start() async {
+    final previousSid = state.sid.trim();
+    if (previousSid.isNotEmpty && await attach(previousSid)) return;
+
     configError = null;
     binaryError = null;
     _retryTimer?.cancel();
@@ -199,8 +218,13 @@ class ControllerController extends ChangeNotifier implements LogSource {
     remoteLongKnown = false;
     // 拿到 sid 之前不 tail：审计文件由 sid 派生，connect 期间还没有这条会话的文件。
     _tailing = false;
-    _add(LogEvent(DateTime.now(), LogTag.relay,
-        'connecting ${relay.isEmpty ? '(relay from config)' : relay} · code $code'));
+    _add(
+      LogEvent(
+        DateTime.now(),
+        LogTag.relay,
+        'connecting ${relay.isEmpty ? '(relay from config)' : relay} · code $code',
+      ),
+    );
 
     final args = [
       'connect',
@@ -227,8 +251,16 @@ class ControllerController extends ChangeNotifier implements LogSource {
         return;
       }
       state.status = SessionStatus.error;
-      state.errorText = err.isEmpty ? 'connect exit=${res.exitCode}' : err.split('\n').first;
-      _add(LogEvent(DateTime.now(), LogTag.err, 'connect failed exit=${res.exitCode} · $err'));
+      state.errorText = err.isEmpty
+          ? 'connect exit=${res.exitCode}'
+          : err.split('\n').first;
+      _add(
+        LogEvent(
+          DateTime.now(),
+          LogTag.err,
+          'connect failed exit=${res.exitCode} · $err',
+        ),
+      );
       notifyListeners();
       return;
     }
@@ -294,11 +326,14 @@ class ControllerController extends ChangeNotifier implements LogSource {
     remoteLongKnown = false;
     state.status = SessionStatus.pairing;
     state.connectedAt ??= DateTime.now();
-    _add(LogEvent(DateTime.now(), LogTag.relay, 're-attaching session sid $want'));
+    _add(
+      LogEvent(DateTime.now(), LogTag.relay, 're-attaching session sid $want'),
+    );
     _beginTail();
     await _pollSessions();
     notifyListeners();
-    return state.status == SessionStatus.paired || state.status == SessionStatus.pairing;
+    return state.status == SessionStatus.paired ||
+        state.status == SessionStatus.pairing;
   }
 
   Future<void> disconnect({bool force = false}) async {
@@ -313,9 +348,19 @@ class ControllerController extends ChangeNotifier implements LogSource {
     state.status = SessionStatus.stopping;
     notifyListeners();
     if (cli != null && target.isNotEmpty) {
-      final res = await _run(cli, ['disconnect', '--target', target], timeout: const Duration(seconds: 30));
+      final res = await _run(cli, [
+        'disconnect',
+        '--target',
+        target,
+      ], timeout: const Duration(seconds: 30));
       if (res != null && res.exitCode != 0) {
-        _add(LogEvent(DateTime.now(), LogTag.warn, 'disconnect exit=${res.exitCode} · ${res.stderr}'.trim()));
+        _add(
+          LogEvent(
+            DateTime.now(),
+            LogTag.warn,
+            'disconnect exit=${res.exitCode} · ${res.stderr}'.trim(),
+          ),
+        );
       }
     }
     _tailing = false;
@@ -324,19 +369,10 @@ class ControllerController extends ChangeNotifier implements LogSource {
     notifyListeners();
   }
 
-  /// 重启：有配对码就重新 connect，否则按 sid 重新接管会话池里的会话。
+  /// 重启与启动共用同一入口：优先接管已有 sid，接管不到再使用配对码。
   Future<void> restart() async {
     if (live) await disconnect();
-    if (state.code.trim().isNotEmpty) {
-      await start();
-      return;
-    }
-    if (state.sid.isNotEmpty) {
-      await attach(state.sid);
-      return;
-    }
-    configError = '配对码不能为空';
-    notifyListeners();
+    await start();
   }
 
   void backToConfig() {
@@ -407,8 +443,13 @@ class ControllerController extends ChangeNotifier implements LogSource {
     state.cooldownReason = detail;
     state.cooldownUntil = DateTime.now().add(wait);
     state.errorText = 'relay 限流，冷却 ${wait.inSeconds}s 后自动重试';
-    _add(LogEvent(DateTime.now(), LogTag.warn,
-        'relay 限流/认证窗口：冷却 ${wait.inSeconds}s 后自动重试 · $detail'));
+    _add(
+      LogEvent(
+        DateTime.now(),
+        LogTag.warn,
+        'relay 限流/认证窗口：冷却 ${wait.inSeconds}s 后自动重试 · $detail',
+      ),
+    );
     _retryTimer?.cancel();
     _retryTimer = Timer(wait, () {
       _retryTimer = null;
@@ -442,8 +483,13 @@ class ControllerController extends ChangeNotifier implements LogSource {
           started != null &&
           DateTime.now().difference(started).inSeconds >= 5) {
         _auditMissingWarned = true;
-        _add(LogEvent(DateTime.now(), LogTag.warn,
-            '未找到该会话的审计文件 ${p.basename(path)}；日志只显示状态'));
+        _add(
+          LogEvent(
+            DateTime.now(),
+            LogTag.warn,
+            '未找到该会话的审计文件 ${p.basename(path)}；日志只显示状态',
+          ),
+        );
       }
       return;
     }
@@ -514,7 +560,10 @@ class ControllerController extends ChangeNotifier implements LogSource {
     if (cli == null) return;
     _busy = true;
     try {
-      final res = await _run(cli, ['ls', '--json'], timeout: const Duration(seconds: 15));
+      final res = await _run(cli, [
+        'ls',
+        '--json',
+      ], timeout: const Duration(seconds: 15));
       if (res == null) return;
       if (res.exitCode != 0) {
         final msg = 'ls exit=${res.exitCode} · ${res.stderr}'.trim();
@@ -529,12 +578,18 @@ class ControllerController extends ChangeNotifier implements LogSource {
       final match = _pick(sessions);
       if (match == null) {
         // 只把这一条会话标记为已停止，其他会话不受影响（Requirement 5.5）。
-        if (state.status == SessionStatus.paired || state.status == SessionStatus.pairing) {
+        if (state.status == SessionStatus.paired ||
+            state.status == SessionStatus.pairing) {
           state.status = SessionStatus.stopped;
           state.remoteState = '';
           _tailing = false;
-          _add(LogEvent(DateTime.now(), LogTag.relay,
-              'session sid ${state.sid.isEmpty ? '?' : state.sid} gone from the pool'));
+          _add(
+            LogEvent(
+              DateTime.now(),
+              LogTag.relay,
+              'session sid ${state.sid.isEmpty ? '?' : state.sid} gone from the pool',
+            ),
+          );
         }
         return;
       }
@@ -545,7 +600,9 @@ class ControllerController extends ChangeNotifier implements LogSource {
       state.mode = '${match['mode'] ?? state.mode}';
       final rec = '${match['shell_recommended'] ?? ''}';
       final def = '${match['shell_default'] ?? ''}';
-      if (rec.isNotEmpty || def.isNotEmpty) state.shell = rec.isNotEmpty ? rec : def;
+      if (rec.isNotEmpty || def.isNotEmpty) {
+        state.shell = rec.isNotEmpty ? rec : def;
+      }
       state.remoteState = '${match['state'] ?? ''}';
       final ttl = (match['ttl_left_sec'] as num?)?.toInt() ?? 0;
       state.ttlLeftSec = ttl;
@@ -560,24 +617,34 @@ class ControllerController extends ChangeNotifier implements LogSource {
       }
       if (remoteLongKnown && !_loggedModeMismatch && remoteLong != long) {
         _loggedModeMismatch = true;
-        _add(LogEvent(DateTime.now(), LogTag.relay,
-            remoteLong ? '远端 agent 是长期会话（本端按临时创建）' : '远端 agent 是临时会话（本端按长期创建）'));
+        _add(
+          LogEvent(
+            DateTime.now(),
+            LogTag.relay,
+            remoteLong ? '远端 agent 是长期会话（本端按临时创建）' : '远端 agent 是临时会话（本端按长期创建）',
+          ),
+        );
       }
       final reason = _reasonOf(match);
       if (reason != _lastInvalidReason) {
         _lastInvalidReason = reason;
         invalidReason = reason;
         if (reason.isNotEmpty) {
-          _add(LogEvent(DateTime.now(), LogTag.warn, 'session invalid: $reason'));
+          _add(
+            LogEvent(DateTime.now(), LogTag.warn, 'session invalid: $reason'),
+          );
         }
       }
       if (invalidReason.isNotEmpty) {
         // 失效会话保留在列表里（附原因），不静默删除（Requirement 5.3）。
         state.errorText = '会话已失效：$invalidReason';
-        if (state.status != SessionStatus.stopping) state.status = SessionStatus.error;
+        if (state.status != SessionStatus.stopping) {
+          state.status = SessionStatus.error;
+        }
         return;
       }
-      if (state.status == SessionStatus.pairing || state.status == SessionStatus.starting) {
+      if (state.status == SessionStatus.pairing ||
+          state.status == SessionStatus.starting) {
         state.status = SessionStatus.paired;
         state.cooldownUntil = null;
         state.cooldownReason = '';
@@ -622,14 +689,28 @@ class ControllerController extends ChangeNotifier implements LogSource {
     return null;
   }
 
-  Future<ProcessResult?> _run(String cli, List<String> args, {required Duration timeout}) async {
+  Future<ProcessResult?> _run(
+    String cli,
+    List<String> args, {
+    required Duration timeout,
+  }) async {
     final injected = runner;
     if (injected != null) return injected(cli, args, timeout);
     try {
-      return await Process.run(cli, args, environment: extraEnv, includeParentEnvironment: true)
-          .timeout(timeout);
+      return await Process.run(
+        cli,
+        args,
+        environment: extraEnv,
+        includeParentEnvironment: true,
+      ).timeout(timeout);
     } on TimeoutException {
-      _add(LogEvent(DateTime.now(), LogTag.warn, '${args.first} timed out after ${timeout.inSeconds}s'));
+      _add(
+        LogEvent(
+          DateTime.now(),
+          LogTag.warn,
+          '${args.first} timed out after ${timeout.inSeconds}s',
+        ),
+      );
       return null;
     } catch (e) {
       _add(LogEvent(DateTime.now(), LogTag.err, '${args.first} failed: $e'));

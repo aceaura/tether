@@ -199,7 +199,7 @@ void main() {
     await settle();
 
     // ---- phase 2: mode=gui, screen + input ----
-    await tester.tap(find.byKey(const Key('config-button')));
+    c.backToConfig();
     await tester.pump();
     await tester.tap(find.byKey(const Key('mode-gui')));
     await tester.pump();
@@ -225,7 +225,7 @@ void main() {
     await settle();
 
     // ---- phase 3: mode=shell, screen must be refused ----
-    await tester.tap(find.byKey(const Key('config-button')));
+    c.backToConfig();
     await tester.pump();
     await tester.tap(find.byKey(const Key('mode-shell')));
     await tester.pump();

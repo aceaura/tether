@@ -28,7 +28,11 @@ class FakeHost extends ProcessHost {
   int get pid => 4242;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+  Future<void> spawn(
+    String binary,
+    List<String> args,
+    Map<String, String> env,
+  ) async {
     this.args = args;
     this.env = env;
   }
@@ -65,14 +69,14 @@ void main() {
   late SessionManager manager;
 
   SessionManager build() => SessionManager(
-        home: home.path,
-        resolveAgentBinary: () => 'fake/tether-agent',
-        // 没有 CLI 就不会起任何进程：控制端路径只验证状态层。
-        resolveCliBinary: () => null,
-        hostFactory: factory.call,
-        elevatedHostFactory: factory.elevated,
-        random: Random(7),
-      );
+    home: home.path,
+    resolveAgentBinary: () => 'fake/tether-agent',
+    // 没有 CLI 就不会起任何进程：控制端路径只验证状态层。
+    resolveCliBinary: () => null,
+    hostFactory: factory.call,
+    elevatedHostFactory: factory.elevated,
+    random: Random(7),
+  );
 
   setUp(() {
     home = Directory.systemTemp.createTempSync('tether-session-manager');
@@ -91,20 +95,26 @@ void main() {
     }
   });
 
-  test('temporary agent session keeps ttl / idle and gets its own home', () async {
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
-    await manager.start(e.id);
+  test(
+    'temporary agent session keeps ttl / idle and gets its own home',
+    () async {
+      final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      await manager.start(e.id);
 
-    final host = factory.hosts.first;
-    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell']));
-    expect(host.args, containsAllInOrder(['-ttl', '2h', '-idle', '15m']));
-    expect(host.args, containsAllInOrder(['-pair-ttl', '5m']));
-    expect(host.args, containsAllInOrder(['-name', 'box']));
-    expect(host.args, isNot(contains('-long')));
-    expect(host.env['TETHER_HOME'], p.join(home.path, 'agents', e.id));
-    expect(Directory(p.join(home.path, 'agents', e.id)).existsSync(), isTrue);
-    expect(factory.elevatedDirs, [p.join(home.path, 'elevated', e.id)]);
-  });
+      final host = factory.hosts.first;
+      expect(
+        host.args,
+        containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell']),
+      );
+      expect(host.args, containsAllInOrder(['-ttl', '2h', '-idle', '15m']));
+      expect(host.args, containsAllInOrder(['-pair-ttl', '5m']));
+      expect(host.args, containsAllInOrder(['-name', 'box']));
+      expect(host.args, isNot(contains('-long')));
+      expect(host.env['TETHER_HOME'], p.join(home.path, 'agents', e.id));
+      expect(Directory(p.join(home.path, 'agents', e.id)).existsSync(), isTrue);
+      expect(factory.elevatedDirs, [p.join(home.path, 'elevated', e.id)]);
+    },
+  );
 
   test('long agent session passes -long and drops -ttl / -idle', () async {
     final e = manager.createAgent(
@@ -124,28 +134,44 @@ void main() {
     expect(args, containsAllInOrder(['-mode', 'gui', '-pair-ttl', '5m']));
   });
 
-  test('two agent sessions stay isolated (home, mirror, elevated dir)', () async {
-    final a = manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
-    final b = manager.createAgent(name: 'b', relay: 'ws://127.0.0.1:8091', long: true);
-    await manager.start(a.id);
-    await manager.start(b.id);
+  test(
+    'two agent sessions stay isolated (home, mirror, elevated dir)',
+    () async {
+      final a = manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
+      final b = manager.createAgent(
+        name: 'b',
+        relay: 'ws://127.0.0.1:8091',
+        long: true,
+      );
+      await manager.start(a.id);
+      await manager.start(b.id);
 
-    expect(factory.hosts.length, 4); // 每个会话一个普通 host + 一个提权 host
-    expect(a.agent!.agentHome, isNot(b.agent!.agentHome));
-    expect(factory.elevatedDirs, [
-      p.join(home.path, 'elevated', a.id),
-      p.join(home.path, 'elevated', b.id),
-    ]);
-    expect(File(p.join(home.path, 'ui-${a.id}-state.json')).existsSync(), isTrue);
-    expect(File(p.join(home.path, 'ui-${b.id}-state.json')).existsSync(), isTrue);
-    // 兼容镜像仍写「最近一次会话」。
-    expect(File(p.join(home.path, 'ui-state.json')).existsSync(), isTrue);
-    expect(File(p.join(home.path, 'ui-${a.id}-comm.log')).existsSync(), isTrue);
+      expect(factory.hosts.length, 4); // 每个会话一个普通 host + 一个提权 host
+      expect(a.agent!.agentHome, isNot(b.agent!.agentHome));
+      expect(factory.elevatedDirs, [
+        p.join(home.path, 'elevated', a.id),
+        p.join(home.path, 'elevated', b.id),
+      ]);
+      expect(
+        File(p.join(home.path, 'ui-${a.id}-state.json')).existsSync(),
+        isTrue,
+      );
+      expect(
+        File(p.join(home.path, 'ui-${b.id}-state.json')).existsSync(),
+        isTrue,
+      );
+      // 兼容镜像仍写「最近一次会话」。
+      expect(File(p.join(home.path, 'ui-state.json')).existsSync(), isTrue);
+      expect(
+        File(p.join(home.path, 'ui-${a.id}-comm.log')).existsSync(),
+        isTrue,
+      );
 
-    await manager.stop(a.id);
-    expect(a.agent!.state.status, SessionStatus.stopping);
-    expect(b.live, isTrue);
-  });
+      await manager.stop(a.id);
+      expect(a.agent!.state.status, SessionStatus.stopping);
+      expect(b.live, isTrue);
+    },
+  );
 
   test('sessions.json is written atomically and carries every field', () async {
     final e = manager.createAgent(
@@ -191,8 +217,15 @@ void main() {
   });
 
   test('restore keeps ids, restarts only long agent sessions', () async {
-    final temp = manager.createAgent(name: 'temp', relay: 'ws://127.0.0.1:8091');
-    final long = manager.createAgent(name: 'long', relay: 'ws://127.0.0.1:8091', long: true);
+    final temp = manager.createAgent(
+      name: 'temp',
+      relay: 'ws://127.0.0.1:8091',
+    );
+    final long = manager.createAgent(
+      name: 'long',
+      relay: 'ws://127.0.0.1:8091',
+      long: true,
+    );
     final ctl = manager.createController(name: 'prod', code: 'ABCD-1234');
     await manager.persist();
     manager.dispose();
@@ -201,7 +234,11 @@ void main() {
     manager = build();
     await manager.restore();
 
-    expect(manager.sessions.map((e) => e.id).toList(), [temp.id, long.id, ctl.id]);
+    expect(manager.sessions.map((e) => e.id).toList(), [
+      temp.id,
+      long.id,
+      ctl.id,
+    ]);
     expect(manager.byId(long.id)!.long, isTrue);
     // 长期被控端会话自动重新启动并保留原模式。
     final spawned = factory.hosts.where((h) => h.args.isNotEmpty).toList();
@@ -225,19 +262,22 @@ void main() {
     expect(manager.sessions, isEmpty);
   });
 
-  test('stop on a restored session lands on stopped without a child process', () async {
-    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
-    await manager.persist();
-    manager.dispose();
+  test(
+    'stop on a restored session lands on stopped without a child process',
+    () async {
+      final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+      await manager.persist();
+      manager.dispose();
 
-    factory = HostFactory();
-    manager = build();
-    await manager.restore(autoStartLong: false);
-    expect(manager.byId(e.id)!.status, SessionStatus.stopped);
+      factory = HostFactory();
+      manager = build();
+      await manager.restore(autoStartLong: false);
+      expect(manager.byId(e.id)!.status, SessionStatus.stopped);
 
-    await manager.stop(e.id);
-    expect(manager.byId(e.id)!.status, SessionStatus.stopped);
-  });
+      await manager.stop(e.id);
+      expect(manager.byId(e.id)!.status, SessionStatus.stopped);
+    },
+  );
 
   test('remove drops the entry from the list and the manifest', () async {
     final a = manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
@@ -245,7 +285,9 @@ void main() {
     await manager.remove(a.id);
 
     expect(manager.sessions.map((e) => e.id), [b.id]);
-    final raw = jsonDecode(File(p.join(home.path, 'sessions.json')).readAsStringSync());
+    final raw = jsonDecode(
+      File(p.join(home.path, 'sessions.json')).readAsStringSync(),
+    );
     expect(((raw as Map)['sessions'] as List).length, 1);
     expect(manager.byId(a.id), isNull);
   });
@@ -260,23 +302,35 @@ void main() {
     expect(ControllerController.sid8('abc'), 'abc');
   });
 
-  test('attachBySid needs a known entry and never pairs again', () async {
-    expect(await manager.attachBySid('deadbeef'), isNull);
+  test(
+    'restored controller carries its sid into the automatic attach path',
+    () async {
+      final c = manager.createController(
+        name: 'prod',
+        code: 'ABCD-1234',
+        sid: 'deadbeef',
+      );
+      expect(c.controller!.state.sid, 'deadbeef');
+      await manager.persist();
+      manager.dispose();
 
-    final c = manager.createController(name: 'prod', code: 'ABCD-1234');
-    // 没有 CLI 时 attach 只报错，不起进程、不重新配对。
-    final attached = await manager.attachBySid('deadbeef', entryId: c.id);
-    expect(attached, isNull);
-    expect(c.controller!.binaryError, isNotNull);
-    expect(c.sid, 'deadbeef');
-  });
+      factory = HostFactory();
+      manager = build();
+      await manager.restore(autoStartLong: false);
+
+      expect(manager.byId(c.id)!.controller!.state.sid, 'deadbeef');
+    },
+  );
 
   test('invalid parameters never create a session', () {
     expect(
       () => manager.createAgent(relay: 'http://nope'),
       throwsA(isA<ArgumentError>()),
     );
-    expect(() => manager.createAgent(relay: 'ws://x', mode: 'weird'), throwsArgumentError);
+    expect(
+      () => manager.createAgent(relay: 'ws://x', mode: 'weird'),
+      throwsArgumentError,
+    );
     expect(
       () => manager.createAgent(relay: 'ws://x', ttlText: 'soon'),
       throwsArgumentError,
@@ -293,7 +347,10 @@ void main() {
       idleText: '',
     );
     expect(e.long, isTrue);
-    expect(SessionManager.validateAgent(relay: 'ws://x', ttlText: 'nonsense'), isNotNull);
+    expect(
+      SessionManager.validateAgent(relay: 'ws://x', ttlText: 'nonsense'),
+      isNotNull,
+    );
   });
 
   test('worst status ranks error above paired', () async {

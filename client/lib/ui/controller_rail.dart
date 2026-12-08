@@ -12,7 +12,11 @@ import 'session_common.dart';
 /// 控制端右栏状态卡（V1 / K8）：256px、rail 底、卡片标题行 + 键值两列，
 /// skill / context 复制与底部动作撑满卡宽。
 class ControllerRail extends StatefulWidget {
-  const ControllerRail({super.key, required this.controller, this.compact = false});
+  const ControllerRail({
+    super.key,
+    required this.controller,
+    this.compact = false,
+  });
   final ControllerController controller;
   final bool compact;
 
@@ -78,22 +82,49 @@ class _ControllerRailState extends State<ControllerRail> {
           children: [
             KDot(statusColor(s.status), size: 8),
             const SizedBox(width: 8),
-            Text(statusLabel(s.status),
-                overflow: TextOverflow.ellipsis, style: C.monoStyle(size: 12, color: C.ink)),
+            Text(
+              statusLabel(s.status),
+              overflow: TextOverflow.ellipsis,
+              style: C.monoStyle(size: 12, color: C.ink),
+            ),
             const SizedBox(width: 12),
             Flexible(
-              child: Text(s.sessionName.isEmpty ? '—' : s.sessionName,
-                  overflow: TextOverflow.ellipsis,
-                  style: C.monoStyle(size: 14, color: C.blue, w: FontWeight.w600)),
+              child: Text(
+                s.sessionName.isEmpty ? '—' : s.sessionName,
+                overflow: TextOverflow.ellipsis,
+                style: C.monoStyle(size: 14, color: C.blue, w: FontWeight.w600),
+              ),
             ),
             const Spacer(),
-            KBtn(_copied ? '已复制' : 'skill', _copy, key: const Key('copy-skill')),
+            KBtn(
+              _copied ? '已复制' : 'skill',
+              _copy,
+              key: const Key('copy-skill'),
+            ),
             const SizedBox(width: 6),
-            KBtn('断开', c.disconnect, key: const Key('disconnect-button'), kind: KBtnKind.danger),
-            if (!c.live) ...[
-              const SizedBox(width: 6),
-              KBtn('配置', c.backToConfig, key: const Key('controller-config-button')),
-            ],
+            if (c.live)
+              KBtn(
+                '断开',
+                c.disconnect,
+                key: const Key('disconnect-button'),
+                kind: KBtnKind.danger,
+              )
+            else if (s.status == SessionStatus.error)
+              KBtn(
+                '重新连接',
+                c.restart,
+                key: const Key('rail-repair'),
+                kind: KBtnKind.role,
+                roleColor: C.blue,
+              )
+            else
+              KBtn(
+                '重新连接',
+                c.start,
+                key: const Key('rail-start'),
+                kind: KBtnKind.role,
+                roleColor: C.blue,
+              ),
           ],
         ),
       );
@@ -113,59 +144,120 @@ class _ControllerRailState extends State<ControllerRail> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  KCard(title: 'LINK', children: [
-                    Row(
-                      children: [
-                        KDot(statusColor(s.status)),
-                        const SizedBox(width: 8),
-                        Text(statusLabel(s.status), style: C.sansStyle(size: 13, w: FontWeight.w600)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Kv('relay', s.relay.isEmpty ? '（relay 取自本机配置）' : s.relay, cut: true),
-                    if (s.remoteState.isNotEmpty) Kv('remote', s.remoteState),
-                  ]),
-                  KCard(title: 'SESSION', children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: GestureDetector(
-                            onTap: _copyName,
-                            child: Text(s.sessionName.isEmpty ? '未建立' : s.sessionName,
+                  KCard(
+                    title: 'LINK',
+                    children: [
+                      Row(
+                        children: [
+                          KDot(statusColor(s.status)),
+                          const SizedBox(width: 8),
+                          Text(
+                            statusLabel(s.status),
+                            style: C.sansStyle(size: 13, w: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Kv(
+                        'relay',
+                        s.relay.isEmpty ? '（relay 取自本机配置）' : s.relay,
+                        cut: true,
+                      ),
+                      if (s.remoteState.isNotEmpty) Kv('remote', s.remoteState),
+                    ],
+                  ),
+                  KCard(
+                    title: 'SESSION',
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: GestureDetector(
+                              onTap: _copyName,
+                              child: Text(
+                                s.sessionName.isEmpty ? '未建立' : s.sessionName,
                                 key: const Key('session-name'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: C.monoStyle(size: 15, color: C.blue, w: FontWeight.w600)),
+                                style: C.monoStyle(
+                                  size: 15,
+                                  color: C.blue,
+                                  w: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        KBtn(_copiedName ? '已复制' : '复制', _copyName, key: const Key('copy-session-name')),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Kv('sid', s.sid.isEmpty ? '—' : s.sid, cut: true, valueColor: C.ink),
-                    Kv('host', s.host.isEmpty ? '主机未知' : s.host, cut: true),
-                    Kv('系统', '${s.os}/${s.arch} · ${s.mode}', cut: true),
-                    if (s.shell.isNotEmpty) Kv('shell', s.shell, cut: true),
-                  ]),
-                  KCard(title: 'TTL', children: [
-                    Kv('剩余', fmtDur(Duration(seconds: s.ttlLeftSec)), valueColor: C.ink),
-                    Text('由远端持有者设定', style: C.monoStyle(size: 11, color: C.faint)),
-                  ]),
-                  KCard(title: 'SKILL', children: [
-                    Text('复制一份名为 tether 的技能文件，让 harness 存成 skills/tether/SKILL.md；'
-                        '之后点上面的会话名复制，粘进对话即可指定靶机。',
-                        style: C.sansStyle(size: 11.5, color: C.dim)),
-                    const SizedBox(height: 8),
-                    KBtn(_copied ? '已复制' : '复制 skill 文本', _copy, key: const Key('copy-skill'), wide: true),
-                  ]),
-                  KCard(title: 'CONTEXT', children: [
-                    Text('会话事实 + 一句让 harness 接手这台会话的指令；粘进对话发送即可。',
-                        style: C.sansStyle(size: 11.5, color: C.dim)),
-                    const SizedBox(height: 8),
-                    KBtn(_copiedContext ? '已复制' : '复制会话上下文', _copyContext,
-                        key: const Key('copy-context'), wide: true),
-                  ]),
+                          const SizedBox(width: 6),
+                          KBtn(
+                            _copiedName ? '已复制' : '复制',
+                            _copyName,
+                            key: const Key('copy-session-name'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Kv(
+                        'sid',
+                        s.sid.isEmpty ? '—' : s.sid,
+                        cut: true,
+                        valueColor: C.ink,
+                      ),
+                      Kv('host', s.host.isEmpty ? '主机未知' : s.host, cut: true),
+                      Kv('系统', '${s.os}/${s.arch} · ${s.mode}', cut: true),
+                      if (s.shell.isNotEmpty) Kv('shell', s.shell, cut: true),
+                    ],
+                  ),
+                  KCard(
+                    title: 'TTL',
+                    children: [
+                      Kv(
+                        '剩余',
+                        fmtDur(Duration(seconds: s.ttlLeftSec)),
+                        valueColor: C.ink,
+                      ),
+                      Text(
+                        '由远端持有者设定',
+                        style: C.monoStyle(size: 11, color: C.faint),
+                      ),
+                    ],
+                  ),
+                  KCard(
+                    title: 'SKILL',
+                    children: [
+                      Text(
+                        '完整操作说明，复制给助手即可使用。',
+                        style: C.sansStyle(size: 11.5, color: C.dim),
+                      ),
+                      const SizedBox(height: 4),
+                      KBtn(
+                        _copied ? '已复制' : '复制 skill 文本',
+                        _copy,
+                        key: const Key('copy-skill'),
+                        wide: true,
+                      ),
+                    ],
+                  ),
+                  KCard(
+                    title: 'CONTEXT',
+                    children: [
+                      Text(
+                        '复制上下文给助手即可接管。',
+                        style: C.sansStyle(size: 11.5, color: C.dim),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '含目标与 CLI 入口，不含 relay 密钥。',
+                        style: C.sansStyle(size: 11.5, color: C.dim),
+                      ),
+                      const SizedBox(height: 8),
+                      KBtn(
+                        _copiedContext ? '已复制' : '复制会话上下文',
+                        _copyContext,
+                        key: const Key('copy-context'),
+                        wide: true,
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 9),
                 ],
               ),
@@ -176,20 +268,32 @@ class _ControllerRailState extends State<ControllerRail> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (s.status == SessionStatus.error)
-                  KBtn('重试连接', c.restart,
-                      key: const Key('rail-repair'), kind: KBtnKind.role, roleColor: C.blue, wide: true)
-                else if (!c.live)
-                  KBtn('重新连接', c.start,
-                      key: const Key('rail-start'), kind: KBtnKind.role, roleColor: C.blue, wide: true),
-                if (c.live) ...[
-                  KBtn('断开连接', c.disconnect,
-                      key: const Key('disconnect-button'), kind: KBtnKind.danger, wide: true),
-                ],
-                if (!c.live) ...[
-                  const SizedBox(height: 8),
-                  KBtn('返回配置', c.backToConfig, key: const Key('controller-config-button'), wide: true),
-                ],
+                if (c.live)
+                  KBtn(
+                    '断开连接',
+                    c.disconnect,
+                    key: const Key('disconnect-button'),
+                    kind: KBtnKind.danger,
+                    wide: true,
+                  )
+                else if (s.status == SessionStatus.error)
+                  KBtn(
+                    '重新连接',
+                    c.restart,
+                    key: const Key('rail-repair'),
+                    kind: KBtnKind.role,
+                    roleColor: C.blue,
+                    wide: true,
+                  )
+                else
+                  KBtn(
+                    '重新连接',
+                    c.start,
+                    key: const Key('rail-start'),
+                    kind: KBtnKind.role,
+                    roleColor: C.blue,
+                    wide: true,
+                  ),
               ],
             ),
           ),

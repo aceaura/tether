@@ -20,8 +20,10 @@ import 'state_mirror.dart';
 /// `sessions.json` 的结构版本；只增字段时保持 1。
 const sessionsFileVersion = 1;
 
-SessionStatus _statusFromName(String name) => SessionStatus.values
-    .firstWhere((s) => s.name == name, orElse: () => SessionStatus.stopped);
+SessionStatus _statusFromName(String name) => SessionStatus.values.firstWhere(
+  (s) => s.name == name,
+  orElse: () => SessionStatus.stopped,
+);
 
 /// 会话清单里的一条会话（被控端与控制端混排）。
 ///
@@ -100,10 +102,12 @@ class SessionEntry {
   String get sidShort => ControllerController.sid8(sid);
 
   /// relay 限流冷却截止时间（Requirement 1.8 的冷却提示）；没有冷却时为 null。
-  DateTime? get cooldownUntil => agent?.state.cooldownUntil ?? controller?.state.cooldownUntil;
+  DateTime? get cooldownUntil =>
+      agent?.state.cooldownUntil ?? controller?.state.cooldownUntil;
 
   /// 会话模式以远端 agent 报告的为准（控制端）；被控端就是自己选的。
-  bool get effectiveLong => isAgent ? long : (controller?.effectiveLong ?? long);
+  bool get effectiveLong =>
+      isAgent ? long : (controller?.effectiveLong ?? long);
 
   /// 运行时长（存活会话）；已停止的会话为 0。
   Duration get uptime {
@@ -116,46 +120,48 @@ class SessionEntry {
     final c = controller;
     if (c != null) {
       final connected = c.state.connectedAt;
-      if (c.live && connected != null) return DateTime.now().difference(connected);
+      if (c.live && connected != null) {
+        return DateTime.now().difference(connected);
+      }
     }
     return Duration.zero;
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'role': role.name,
-        'name': name,
-        'relay': relay,
-        'mode': mode,
-        'privilege': privilege,
-        'long': long,
-        'ttlText': ttlText,
-        'idleText': idleText,
-        'pairTtlText': pairTtlText,
-        'connectTimeoutText': connectTimeoutText,
-        'createdAt': createdAt.toUtc().toIso8601String(),
-        'lastStatus': lastStatus,
-        'sid': sid,
-      };
+    'id': id,
+    'role': role.name,
+    'name': name,
+    'relay': relay,
+    'mode': mode,
+    'privilege': privilege,
+    'long': long,
+    'ttlText': ttlText,
+    'idleText': idleText,
+    'pairTtlText': pairTtlText,
+    'connectTimeoutText': connectTimeoutText,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+    'lastStatus': lastStatus,
+    'sid': sid,
+  };
 
   factory SessionEntry.fromJson(Map<String, dynamic> j) => SessionEntry(
-        id: '${j['id'] ?? ''}',
-        role: '${j['role']}' == ClientRole.controller.name
-            ? ClientRole.controller
-            : ClientRole.agent,
-        name: '${j['name'] ?? ''}',
-        relay: '${j['relay'] ?? ''}',
-        mode: '${j['mode'] ?? ''}',
-        privilege: '${j['privilege'] ?? ''}',
-        long: j['long'] == true,
-        ttlText: '${j['ttlText'] ?? ''}',
-        idleText: '${j['idleText'] ?? ''}',
-        pairTtlText: '${j['pairTtlText'] ?? ''}',
-        connectTimeoutText: '${j['connectTimeoutText'] ?? ''}',
-        createdAt: DateTime.tryParse('${j['createdAt'] ?? ''}')?.toLocal(),
-        lastStatus: '${j['lastStatus'] ?? 'stopped'}',
-        sid: '${j['sid'] ?? ''}',
-      );
+    id: '${j['id'] ?? ''}',
+    role: '${j['role']}' == ClientRole.controller.name
+        ? ClientRole.controller
+        : ClientRole.agent,
+    name: '${j['name'] ?? ''}',
+    relay: '${j['relay'] ?? ''}',
+    mode: '${j['mode'] ?? ''}',
+    privilege: '${j['privilege'] ?? ''}',
+    long: j['long'] == true,
+    ttlText: '${j['ttlText'] ?? ''}',
+    idleText: '${j['idleText'] ?? ''}',
+    pairTtlText: '${j['pairTtlText'] ?? ''}',
+    connectTimeoutText: '${j['connectTimeoutText'] ?? ''}',
+    createdAt: DateTime.tryParse('${j['createdAt'] ?? ''}')?.toLocal(),
+    lastStatus: '${j['lastStatus'] ?? 'stopped'}',
+    sid: '${j['sid'] ?? ''}',
+  );
 }
 
 /// 一个 desktop 同时管理多个被控端会话与多个控制端会话（Requirement 1）。
@@ -174,12 +180,12 @@ class SessionManager extends ChangeNotifier {
     AgentHost Function(String dir)? elevatedHostFactory,
     this.extraEnv = const {},
     Random? random,
-  })  : home = home ?? tetherHome(),
-        _resolveAgent = resolveAgentBinary ?? bins.resolveAgentBinary,
-        _resolveCli = resolveCliBinary ?? bins.resolveCliBinary,
-        _hostFactory = hostFactory ?? ProcessHost.new,
-        _elevatedHostFactory = elevatedHostFactory ?? ElevatedHost.new,
-        _random = random ?? _defaultRandom();
+  }) : home = home ?? tetherHome(),
+       _resolveAgent = resolveAgentBinary ?? bins.resolveAgentBinary,
+       _resolveCli = resolveCliBinary ?? bins.resolveCliBinary,
+       _hostFactory = hostFactory ?? ProcessHost.new,
+       _elevatedHostFactory = elevatedHostFactory ?? ElevatedHost.new,
+       _random = random ?? _defaultRandom();
 
   /// TETHER_HOME 根目录（默认 `~/.tether`）。
   final String home;
@@ -261,15 +267,15 @@ class SessionManager extends ChangeNotifier {
   }
 
   static int _severity(SessionStatus s) => switch (s) {
-        SessionStatus.error => 5,
-        SessionStatus.retrying => 4,
-        SessionStatus.pairing => 3,
-        SessionStatus.starting => 3,
-        SessionStatus.paired => 2,
-        SessionStatus.stopping => 1,
-        SessionStatus.stopped => 1,
-        SessionStatus.config => 0,
-      };
+    SessionStatus.error => 5,
+    SessionStatus.retrying => 4,
+    SessionStatus.pairing => 3,
+    SessionStatus.starting => 3,
+    SessionStatus.paired => 2,
+    SessionStatus.stopping => 1,
+    SessionStatus.stopped => 1,
+    SessionStatus.config => 0,
+  };
 
   /// 创建页默认沿用上一次使用的参数（Requirement 6.4）。
   SessionEntry? get lastAgent {
@@ -300,7 +306,9 @@ class SessionManager extends ChangeNotifier {
     final r = validateRelay(relay);
     if (r != null) return r;
     if (mode != 'shell' && mode != 'gui') return 'MODE 只能是 shell 或 gui';
-    if (privilege != 'user' && privilege != 'admin') return 'PRIVILEGE 只能是 user 或 admin';
+    if (privilege != 'user' && privilege != 'admin') {
+      return 'PRIVILEGE 只能是 user 或 admin';
+    }
     if (!long) {
       if (_dur(ttlText) <= Duration.zero) return 'TTL 格式应如 2h / 90m / 3600s';
       if (_dur(idleText) <= Duration.zero) return '空闲超时格式应如 15m / 90s';
@@ -488,21 +496,6 @@ class SessionManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 按 sid 重新接管 daemon 会话池里仍在的控制端会话（Requirement 1.7）：
-  /// 不重新配对、不消耗配对配额。[entryId] 省略时按 sid 找条目。
-  /// 返回接上的条目；没有匹配条目或接管失败时返回 null。
-  Future<SessionEntry?> attachBySid(String sid, {String? entryId}) async {
-    final want = sid.trim();
-    if (want.isEmpty) return null;
-    final e = entryId != null ? byId(entryId) : bySid(want);
-    if (e == null || e.isAgent) return null;
-    _attachRuntime(e);
-    e.sid = want;
-    final ok = await e.controller!.attach(want);
-    _sync(e);
-    return ok ? e : null;
-  }
-
   // ── 持久化 ──────────────────────────────────────────────────────────────
 
   /// 原子写 `<home>/sessions.json`（tmp + rename）。
@@ -569,7 +562,8 @@ class SessionManager extends ChangeNotifier {
     if (list is! List) return const [];
     return [
       for (final item in list)
-        if (item is Map) SessionEntry.fromJson(item.map((k, v) => MapEntry('$k', v))),
+        if (item is Map)
+          SessionEntry.fromJson(item.map((k, v) => MapEntry('$k', v))),
     ];
   }
 
@@ -609,7 +603,9 @@ class SessionManager extends ChangeNotifier {
         resolveCli: _resolveCli,
         extraEnv: extraEnv,
         home: home,
-        connectTimeoutText: e.connectTimeoutText.isEmpty ? '90s' : e.connectTimeoutText,
+        connectTimeoutText: e.connectTimeoutText.isEmpty
+            ? '90s'
+            : e.connectTimeoutText,
         long: e.long,
       );
       e.controller = c;
@@ -636,9 +632,12 @@ class SessionManager extends ChangeNotifier {
     } else {
       final c = e.controller!;
       if (e.relay.isNotEmpty) c.state.relay = e.relay;
+      if (e.sid.isNotEmpty) c.state.sid = e.sid;
       c.state.name = e.name;
       c.long = e.long;
-      c.connectTimeoutText = e.connectTimeoutText.isEmpty ? '90s' : e.connectTimeoutText;
+      c.connectTimeoutText = e.connectTimeoutText.isEmpty
+          ? '90s'
+          : e.connectTimeoutText;
     }
   }
 
@@ -663,7 +662,8 @@ class SessionManager extends ChangeNotifier {
     if (_disposed) return;
     final status = e.status;
     final sid = e.isAgent ? e.agent!.state.sid : e.controller!.state.sid;
-    final changed = e.lastStatus != status.name || (sid.isNotEmpty && e.sid != sid);
+    final changed =
+        e.lastStatus != status.name || (sid.isNotEmpty && e.sid != sid);
     e.lastStatus = status.name;
     if (sid.isNotEmpty) e.sid = sid;
     if (changed) unawaited(persist());
@@ -674,7 +674,10 @@ class SessionManager extends ChangeNotifier {
     final w = wanted?.trim() ?? '';
     if (w.isNotEmpty && !_sessions.any((e) => e.id == w)) return w;
     for (var i = 0; i < 64; i++) {
-      final id = List.generate(8, (_) => _idAlphabet[_random.nextInt(_idAlphabet.length)]).join();
+      final id = List.generate(
+        8,
+        (_) => _idAlphabet[_random.nextInt(_idAlphabet.length)],
+      ).join();
       if (!_sessions.any((e) => e.id == id)) return id;
     }
     return 's${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';

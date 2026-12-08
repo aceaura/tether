@@ -132,51 +132,93 @@ class TetherApp extends StatefulWidget {
 }
 
 class _TetherAppState extends State<TetherApp> {
-  /// 创建页是否作为 tab 激活（取代旧的「会话 / 新建」两段切换）。
-  final ValueNotifier<bool> _creating = ValueNotifier<bool>(false);
-  final ValueNotifier<ClientRole?> _createRole = ValueNotifier<ClientRole?>(null);
+  final ValueNotifier<List<SessionDraft>> _drafts = ValueNotifier<List<SessionDraft>>([]);
+  final ValueNotifier<String?> _selectedDraft = ValueNotifier<String?>(null);
   final ValueNotifier<String?> _selected = ValueNotifier<String?>(null);
 
-  /// 草稿是否存在（与「是否选中」分离：切到其它会话后草稿 tab 保留）。
-  final ValueNotifier<bool> _draftOpen = ValueNotifier<bool>(false);
-
-  /// 草稿代次：每次新建草稿递增，创建页据此重置 State。
   int _draftSeq = 0;
+  bool _exitRequested = false;
 
   @override
   void initState() {
     super.initState();
-    widget.sessions?.addListener(_ensureSelection);
-    _ensureSelection();
+    final m = widget.sessions;
+    m?.addListener(_ensureSelection);
+    if (m == null) return;
+    if (m.sessions.isEmpty) {
+      _openDraft();
+    } else {
+      _selected.value = m.sessions.first.id;
+    }
   }
 
   @override
   void dispose() {
     widget.sessions?.removeListener(_ensureSelection);
-    _creating.dispose();
-    _createRole.dispose();
+    _drafts.dispose();
+    _selectedDraft.dispose();
     _selected.dispose();
-    _draftOpen.dispose();
     super.dispose();
   }
 
-  /// 选中项失效时回落到第一条；零会话始终显示选中的新会话草稿。
+  void _openDraft() {
+    final draft = SessionDraft(id: 'draft-${++_draftSeq}');
+    _drafts.value = [..._drafts.value, draft];
+    _selectedDraft.value = draft.id;
+  }
+
+  void _selectDraft(String id) {
+    if (_drafts.value.any((d) => d.id == id)) _selectedDraft.value = id;
+  }
+
+  /// 真实会话被移除后选择相邻项；只有首次启动自动建草稿，之后零标签直接退出。
   void _ensureSelection() {
     final m = widget.sessions;
     if (m == null) return;
-    if (m.sessions.isEmpty) {
-      _selected.value = null;
-      if (!_draftOpen.value) {
-        _draftSeq++;
-        _createRole.value = null;
-        _draftOpen.value = true;
-      }
-      _creating.value = true;
+    final selected = _selected.value;
+    final draft = _selectedDraft.value;
+    if (draft != null && _drafts.value.any((d) => d.id == draft)) return;
+    if (selected != null && m.byId(selected) != null) return;
+    if (m.sessions.isNotEmpty) {
+      _selected.value = m.sessions.first.id;
       return;
     }
-    final cur = _selected.value;
-    if (cur != null && m.byId(cur) != null) return;
-    _selected.value = m.sessions.first.id;
+    _selected.value = null;
+    if (_drafts.value.isNotEmpty) {
+      _selectedDraft.value = _drafts.value.first.id;
+      return;
+    }
+    _closeEmpty();
+  }
+
+  void _closeEmpty() {
+    if (_exitRequested) return;
+    _exitRequested = true;
+    widget.onClose?.call();
+  }
+
+  void _discardDraft(String id) {
+    final drafts = _drafts.value;
+    final index = drafts.indexWhere((d) => d.id == id);
+    if (index < 0) return;
+    final remaining = [...drafts]..removeAt(index);
+    _drafts.value = remaining;
+    if (_selectedDraft.value == id) {
+      _selectedDraft.value = null;
+      if (remaining.isNotEmpty) {
+        _selectedDraft.value = remaining[index.clamp(0, remaining.length - 1)].id;
+      } else if (widget.sessions?.sessions.isNotEmpty ?? false) {
+        _selected.value = _selected.value ?? widget.sessions!.sessions.first.id;
+      }
+    }
+    if (remaining.isEmpty && (widget.sessions?.sessions.isEmpty ?? true)) _closeEmpty();
+  }
+
+  void _changeDraftRole(String id, ClientRole? role) {
+    _drafts.value = [
+      for (final draft in _drafts.value)
+        if (draft.id == id) SessionDraft(id: draft.id, role: role) else draft,
+    ];
   }
 
   @override
@@ -192,13 +234,11 @@ class _TetherAppState extends State<TetherApp> {
   Widget _shell() {
     final m = widget.sessions;
     if (m == null) return _legacyShell();
-    return ValueListenableBuilder<bool>(
-      valueListenable: _draftOpen,
-      builder: (context, draftOpen, _) => ValueListenableBuilder<bool>(
-      valueListenable: _creating,
-      builder: (context, creating, _) => ValueListenableBuilder<ClientRole?>(
-        valueListenable: _createRole,
-        builder: (context, createRole, _) => ValueListenableBuilder<String?>(
+    return ValueListenableBuilder<List<SessionDraft>>(
+      valueListenable: _drafts,
+      builder: (context, drafts, _) => ValueListenableBuilder<String?>(
+        valueListenable: _selectedDraft,
+        builder: (context, selectedDraft, _) => ValueListenableBuilder<String?>(
           valueListenable: _selected,
           builder: (context, selected, _) => Column(
             children: [
@@ -220,44 +260,26 @@ class _TetherAppState extends State<TetherApp> {
                   manager: m,
                   selectedId: selected,
                   onSelect: (id) {
-                    // 切到真实会话只取消草稿选中，不销毁草稿。
-                    _creating.value = false;
+                    _selectedDraft.value = null;
                     _selected.value = id;
                     if (id == null) _ensureSelection();
                   },
-                  creating: creating,
-                  draftOpen: draftOpen,
-                  draftRole: createRole,
-                  draftSeq: _draftSeq,
-                  onOpenCreate: () {
-                    // 单草稿幂等：已有草稿时仅选中，不重置身份与表单。
-                    if (!_draftOpen.value) {
-                      _draftSeq++;
-                      _createRole.value = null;
-                      _draftOpen.value = true;
-                    }
-                    _creating.value = true;
-                  },
-                  onDiscardDraft: () {
-                    _draftOpen.value = false;
-                    _creating.value = false;
-                    _createRole.value = null;
-                    _ensureSelection();
-                  },
-                  onDraftRoleChanged: (role) => _createRole.value = role,
-                  onCreated: (entry) {
-                    // 创建成功：草稿原地变成真实会话 tab 并选中。
+                  drafts: drafts,
+                  selectedDraftId: selectedDraft,
+                  onSelectDraft: _selectDraft,
+                  onOpenCreate: _openDraft,
+                  onDiscardDraft: _discardDraft,
+                  onDraftRoleChanged: _changeDraftRole,
+                  onCreated: (draftId, entry) {
+                    _drafts.value = _drafts.value.where((d) => d.id != draftId).toList();
                     _selected.value = entry.id;
-                    _creating.value = false;
-                    _draftOpen.value = false;
-                    _createRole.value = null;
+                    _selectedDraft.value = null;
                   },
                 ),
               ),
             ],
           ),
         ),
-      ),
       ),
     );
   }

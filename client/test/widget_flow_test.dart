@@ -79,7 +79,7 @@ void main() {
 
     // 零会话自动显示选中的草稿与创建页，不再显示旧空态。
     expect(find.byKey(const Key('empty-title')), findsNothing);
-    expect(find.byKey(const Key('session-tab-draft')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
     expect(find.byKey(const Key('role-agent')), findsOneWidget);
     expect(find.byKey(const Key('new-session-button')), findsOneWidget);
     expect(find.byKey(const Key('quota-hint')), findsOneWidget);
@@ -132,7 +132,70 @@ void main() {
     host.exitWith(0);
     await tester.pump();
     expect(manager.sessions.first.status, SessionStatus.stopped);
-    expect(find.byKey(const Key('config-button')), findsOneWidget);
+    expect(find.byKey(const Key('config-button')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('an unconfigured draft can add another without losing its own form', (tester) async {
+    addTearDown(() {
+      manager.dispose();
+      try {
+        home.deleteSync(recursive: true);
+      } on FileSystemException {
+        // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+      }
+    });
+
+    await tester.binding.setSurfaceSize(const Size(1180, 800));
+    await tester.pumpWidget(TetherApp(sessions: manager));
+    await tester.pump();
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+    await _tap(tester, 'new-session-button');
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+    await _tap(tester, 'session-tab-draft-1');
+    await _tap(tester, 'role-agent');
+    await tester.enterText(find.byKey(const Key('relay-input')), 'ws://127.0.0.1:8091');
+    await tester.pump();
+    await _tap(tester, 'session-tab-draft-2');
+    expect(find.byKey(const Key('role-choice')), findsOneWidget);
+
+    await _tap(tester, 'session-tab-draft-1');
+    expect(find.byKey(const Key('relay-input')), findsOneWidget);
+    expect(find.text('ws://127.0.0.1:8091'), findsOneWidget);
+    expect(find.byKey(const Key('session-tab-draft-2')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('closing the last draft requests application close without recreating it',
+      (tester) async {
+    addTearDown(() {
+      manager.dispose();
+      try {
+        home.deleteSync(recursive: true);
+      } on FileSystemException {
+        // 在途 persist() 还占着临时目录；测试已经跑完，忽略即可。
+      }
+    });
+
+    var closeRequests = 0;
+    await tester.binding.setSurfaceSize(const Size(1180, 800));
+    await tester.pumpWidget(TetherApp(sessions: manager, onClose: () => closeRequests++));
+    await tester.pump();
+    expect(find.byKey(const Key('session-tab-draft-1')), findsOneWidget);
+
+    await _tap(tester, 'draft-discard-draft-1');
+    expect(closeRequests, 1);
+    expect(find.byKey(const Key('session-tab-draft-1')), findsNothing);
+    expect(find.byKey(const Key('session-tab-draft-2')), findsNothing);
+    expect(find.byKey(const Key('new-session-button')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

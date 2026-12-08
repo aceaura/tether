@@ -57,26 +57,48 @@ class _RailState extends State<Rail> {
           children: [
             KDot(statusColor(s.status), size: 8),
             const SizedBox(width: 8),
-            Text(statusLabel(s.status),
-                overflow: TextOverflow.ellipsis, style: C.monoStyle(size: 12, color: C.ink)),
+            Text(
+              statusLabel(s.status),
+              overflow: TextOverflow.ellipsis,
+              style: C.monoStyle(size: 12, color: C.ink),
+            ),
             const SizedBox(width: 12),
             Flexible(
-              child: Text(s.pairCode.isEmpty ? '—' : s.pairCode,
-                  overflow: TextOverflow.ellipsis,
-                  style: C.monoStyle(size: 14, color: C.cyan, w: FontWeight.w600)),
+              child: Text(
+                s.pairCode.isEmpty ? '—' : s.pairCode,
+                overflow: TextOverflow.ellipsis,
+                style: C.monoStyle(size: 14, color: C.cyan, w: FontWeight.w600),
+              ),
             ),
             const SizedBox(width: 8),
-            Text(fmtDur(c.pairLeft), style: C.monoStyle(size: 11.5, color: C.dim)),
+            Text(
+              fmtDur(c.pairLeft),
+              style: C.monoStyle(size: 11.5, color: C.dim),
+            ),
             const Spacer(),
             KBtn(_copied ? '已复制' : '复制', _copy, key: const Key('copy-pair')),
             const SizedBox(width: 6),
-            KBtn('停止', c.stop, key: const Key('stop-button'), kind: KBtnKind.danger),
-            const SizedBox(width: 6),
-            KBtn('重启', c.restart, key: const Key('restart-button')),
-            if (!c.live) ...[
-              const SizedBox(width: 6),
-              KBtn('配置', c.backToConfig, key: const Key('config-button')),
-            ],
+            if (c.live)
+              KBtn(
+                '停止',
+                c.stop,
+                key: const Key('stop-button'),
+                kind: KBtnKind.danger,
+              )
+            else if (s.status == SessionStatus.error)
+              KBtn(
+                '重新连接',
+                c.restart,
+                key: const Key('rail-repair'),
+                kind: KBtnKind.role,
+              )
+            else
+              KBtn(
+                '重新连接',
+                c.start,
+                key: const Key('rail-start'),
+                kind: KBtnKind.role,
+              ),
           ],
         ),
       );
@@ -96,44 +118,81 @@ class _RailState extends State<Rail> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  KCard(title: 'LINK', children: [
-                    Row(
-                      children: [
-                        KDot(statusColor(s.status)),
-                        const SizedBox(width: 8),
-                        Text(statusLabel(s.status), style: C.sansStyle(size: 13, w: FontWeight.w600)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Kv('relay', s.relay, cut: true),
-                    Kv('mode', s.mode),
-                    Kv('权限', s.elevated ? '管理员/root' : '普通用户',
+                  KCard(
+                    title: 'LINK',
+                    children: [
+                      Row(
+                        children: [
+                          KDot(statusColor(s.status)),
+                          const SizedBox(width: 8),
+                          Text(
+                            statusLabel(s.status),
+                            style: C.sansStyle(size: 13, w: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Kv('relay', s.relay, cut: true),
+                      Kv('mode', s.mode),
+                      Kv(
+                        '权限',
+                        s.elevated ? '管理员/root' : '普通用户',
                         key: const Key('rail-privilege'),
-                        valueColor: s.elevated ? C.amber : C.dim),
-                  ]),
-                  KCard(title: 'PAIR', children: [
-                    Text(s.pairCode.isEmpty ? '—' : s.pairCode,
+                        valueColor: s.elevated ? C.amber : C.dim,
+                      ),
+                    ],
+                  ),
+                  KCard(
+                    title: 'PAIR',
+                    children: [
+                      Text(
+                        s.pairCode.isEmpty ? '—' : s.pairCode,
                         key: const Key('pair-code'),
-                        style: C.monoStyle(size: 19, color: C.cyan, w: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Text(s.pairCode.isEmpty ? '等待生成' : '有效 ${fmtDur(c.pairLeft)}',
-                            style: C.monoStyle(size: 11.5, color: C.dim)),
-                        const Spacer(),
-                        KBtn(_copied ? '已复制' : '复制', _copy, key: const Key('copy-pair')),
-                      ],
-                    ),
-                  ]),
-                  KCard(title: 'SESSION', children: [
-                    Kv('sid', s.sid.isEmpty ? '未建立' : s.sid, cut: true, valueColor: C.ink),
-                    Kv('↑', fmtBytes(s.outBytes), valueColor: C.green),
-                    Kv('↓', '${fmtBytes(s.inBytes)}（估算）', valueColor: C.blue),
-                  ]),
-                  KCard(title: 'TTL', children: [
-                    Kv('剩余', fmtDur(c.ttlLeft), valueColor: C.ink),
-                    Kv('空闲', fmtDur(c.idleLeft)),
-                  ]),
+                        style: C.monoStyle(
+                          size: 19,
+                          color: C.cyan,
+                          w: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Text(
+                            s.pairCode.isEmpty
+                                ? '等待生成'
+                                : '有效 ${fmtDur(c.pairLeft)}',
+                            style: C.monoStyle(size: 11.5, color: C.dim),
+                          ),
+                          const Spacer(),
+                          KBtn(
+                            _copied ? '已复制' : '复制',
+                            _copy,
+                            key: const Key('copy-pair'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  KCard(
+                    title: 'SESSION',
+                    children: [
+                      Kv(
+                        'sid',
+                        s.sid.isEmpty ? '未建立' : s.sid,
+                        cut: true,
+                        valueColor: C.ink,
+                      ),
+                      Kv('↑', fmtBytes(s.outBytes), valueColor: C.green),
+                      Kv('↓', '${fmtBytes(s.inBytes)}（估算）', valueColor: C.blue),
+                    ],
+                  ),
+                  KCard(
+                    title: 'TTL',
+                    children: [
+                      Kv('剩余', fmtDur(c.ttlLeft), valueColor: C.ink),
+                      Kv('空闲', fmtDur(c.idleLeft)),
+                    ],
+                  ),
                   const SizedBox(height: 9),
                 ],
               ),
@@ -144,21 +203,30 @@ class _RailState extends State<Rail> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (s.status == SessionStatus.error)
-                  KBtn('重试连接', c.restart,
-                      key: const Key('rail-repair'), kind: KBtnKind.role, wide: true)
-                else if (!c.live)
-                  KBtn('启动会话', c.start,
-                      key: const Key('rail-start'), kind: KBtnKind.role, wide: true),
-                if (c.live) ...[
-                  KBtn('停止会话', c.stop, key: const Key('stop-button'), kind: KBtnKind.danger, wide: true),
-                  const SizedBox(height: 8),
-                  KBtn('重启会话', c.restart, key: const Key('restart-button'), wide: true),
-                ],
-                if (!c.live) ...[
-                  const SizedBox(height: 8),
-                  KBtn('返回配置', c.backToConfig, key: const Key('config-button'), wide: true),
-                ],
+                if (c.live)
+                  KBtn(
+                    '停止会话',
+                    c.stop,
+                    key: const Key('stop-button'),
+                    kind: KBtnKind.danger,
+                    wide: true,
+                  )
+                else if (s.status == SessionStatus.error)
+                  KBtn(
+                    '重新连接',
+                    c.restart,
+                    key: const Key('rail-repair'),
+                    kind: KBtnKind.role,
+                    wide: true,
+                  )
+                else
+                  KBtn(
+                    '重新连接',
+                    c.start,
+                    key: const Key('rail-start'),
+                    kind: KBtnKind.role,
+                    wide: true,
+                  ),
               ],
             ),
           ),
