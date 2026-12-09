@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../agent/models.dart';
+import '../agent/relay.dart';
 import '../state/session_manager.dart';
 import '../theme.dart';
 import 'config_view.dart';
@@ -116,12 +117,13 @@ class _SessionCreateViewState extends State<SessionCreateView> {
     }
   }
 
-  /// 创建页默认沿用上一次使用的参数（Requirement 6.4）。
+  /// 创建页默认沿用上一次使用的参数（Requirement 6.4）；
+  /// 没有历史（或历史 relay 为空）时回落到编译期 TETHER_RELAY 预置值。
   AgentFormValues _agentInitial() {
     final last = widget.manager.lastAgent;
-    if (last == null) return const AgentFormValues();
+    if (last == null) return const AgentFormValues(relay: relayDefine);
     return AgentFormValues(
-      relay: last.relay,
+      relay: last.relay.isEmpty ? relayDefine : last.relay,
       mode: last.mode.isEmpty ? 'shell' : last.mode,
       privilege: last.privilege.isEmpty ? 'user' : last.privilege,
       long: last.long,
@@ -134,10 +136,10 @@ class _SessionCreateViewState extends State<SessionCreateView> {
 
   ControllerFormValues _controllerInitial() {
     final last = widget.manager.lastController;
-    if (last == null) return const ControllerFormValues();
+    if (last == null) return const ControllerFormValues(relay: relayDefine);
     return ControllerFormValues(
       code: '',
-      relay: last.relay,
+      relay: last.relay.isEmpty ? relayDefine : last.relay,
       name: last.name,
       long: last.long,
       connectTimeoutText: last.connectTimeoutText.isEmpty ? '90s' : last.connectTimeoutText,

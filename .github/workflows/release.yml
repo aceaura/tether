@@ -28,8 +28,8 @@ jobs:
   # Tether Desktop installer (multi-session-desktop requirements 7.5 / 7.6).
   # CLI binaries ship for all platforms; the desktop installer is Windows-only
   # (macOS / Linux desktop jobs are not built).
-  # TETHER_RELAY is deliberately never set here: no production relay token or
-  # region is baked into a published installer.
+  # TETHER_RELAY only prefills the public relay endpoint (region + API id);
+  # pairing codes remain the security boundary, no credential is baked in.
   # ---------------------------------------------------------------
   desktop-windows:
     name: desktop (windows-x64)
@@ -59,6 +59,8 @@ jobs:
             choco install innosetup --yes --no-progress
           fi
       - name: Build Windows installer
+        env:
+          TETHER_RELAY: tether1:ap-east-1:x6gt57fq2e
         run: bash infra/build-desktop.sh "${GITHUB_REF_NAME}" windows
       - uses: actions/upload-artifact@v4
         with:
