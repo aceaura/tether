@@ -39,8 +39,10 @@ class ControllerController extends ChangeNotifier implements LogSource {
     this.runner,
     Duration Function(int attempt)? cooldownBackoff,
     this.maxCooldownRetries = 5,
+    DateTime Function()? now,
   }) : _resolveCli = resolveCli ?? resolveCliBinary,
        _cooldownBackoff = cooldownBackoff ?? _defaultCooldownBackoff,
+       _now = now ?? DateTime.now,
        home = home ?? tetherHome() {
     state.relayPreset = relayDefine.isNotEmpty;
     if (relayDefine.isNotEmpty) state.relay = relayDefine;
@@ -48,6 +50,7 @@ class ControllerController extends ChangeNotifier implements LogSource {
   }
 
   final String? Function() _resolveCli;
+  final DateTime Function() _now;
   final Map<String, String> extraEnv;
   final String home;
 
@@ -93,6 +96,18 @@ class ControllerController extends ChangeNotifier implements LogSource {
 
   /// 长期会话没有到期（`ttl_left_sec = -1`）。
   bool get remoteNoExpiry => state.ttlLeftSec < 0;
+
+  DateTime? _ttlSampledAt;
+
+  /// 最近一次远端样本的本地剩余值；下一轮 `ls` 回来前按实际经过时间递减。
+  Duration get ttlLeft {
+    final sampledAt = _ttlSampledAt;
+    if (state.ttlLeftSec <= 0 || sampledAt == null) {
+      return Duration(seconds: state.ttlLeftSec);
+    }
+    final left = state.ttlLeftSec - _now().difference(sampledAt).inSeconds;
+    return Duration(seconds: left > 0 ? left : 0);
+  }
 
   ParserContext _ctx = ParserContext();
   Timer? _tick;
@@ -210,6 +225,7 @@ class ControllerController extends ChangeNotifier implements LogSource {
     state.shell = '';
     state.remoteState = '';
     state.ttlLeftSec = 0;
+    _ttlSampledAt = null;
     _lsCountdown = 0;
     _lastLsError = '';
     _lastInvalidReason = '';
@@ -318,6 +334,7 @@ class ControllerController extends ChangeNotifier implements LogSource {
     state.errorText = '';
     state.remoteState = '';
     state.ttlLeftSec = 0;
+    _ttlSampledAt = null;
     _lsCountdown = 0;
     _lastLsError = '';
     _lastInvalidReason = '';
@@ -612,6 +629,7 @@ class ControllerController extends ChangeNotifier implements LogSource {
       state.remoteState = '${match['state'] ?? ''}';
       final ttl = (match['ttl_left_sec'] as num?)?.toInt() ?? 0;
       state.ttlLeftSec = ttl;
+      _ttlSampledAt = _now();
       // 会话模式以远端 agent 报告的为准（Requirement 3.9）；长期会话约定
       // `ttl_left_sec = -1` 表示无到期。
       if (match.containsKey('long')) {

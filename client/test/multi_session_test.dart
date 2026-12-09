@@ -216,6 +216,30 @@ void main() {
     },
   );
 
+  test('controller TTL counts down locally between remote samples', () async {
+    var now = DateTime.utc(2026, 12, 8, 12);
+    final c = ControllerController(
+      resolveCli: () => 'fake/tether-control',
+      home: home.path,
+      now: () => now,
+      runner: (cli, args, timeout, env) async => ProcessResult(
+        0,
+        0,
+        '[{"sid":"abcdef1234","name":"box","state":"ONLINE","ttl_left_sec":120,"long":false}]',
+        '',
+      ),
+    );
+    addTearDown(c.dispose);
+    c.state.sid = 'abcdef1234';
+    await c.start();
+
+    expect(c.ttlLeft.inSeconds, 120);
+    now = now.add(const Duration(seconds: 1));
+    expect(c.ttlLeft.inSeconds, 119);
+    now = now.add(const Duration(seconds: 119));
+    expect(c.ttlLeft, Duration.zero);
+  });
+
   test('start falls back to pairing when the previous sid is gone', () async {
     final calls = <List<String>>[];
     var pool = '[]';

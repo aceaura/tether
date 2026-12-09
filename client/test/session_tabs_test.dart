@@ -10,6 +10,7 @@ import 'package:tether_desktop_gui/agent/process_host.dart';
 import 'package:tether_desktop_gui/state/session_manager.dart';
 import 'package:tether_desktop_gui/theme.dart';
 import 'package:tether_desktop_gui/ui/controller_rail.dart';
+import 'package:tether_desktop_gui/ui/kit.dart';
 import 'package:tether_desktop_gui/ui/log_view.dart';
 import 'package:tether_desktop_gui/ui/rail.dart';
 import 'package:tether_desktop_gui/ui/session_common.dart';
@@ -240,7 +241,7 @@ void main() {
   }
 
   testWidgets(
-    'every tab shows index, status dot, name and mode; detail head holds the actions',
+    'every tab shows index, status dot, name and mode; detail head keeps remove',
     (tester) async {
       tearDownInBody();
       await pumpTabs(tester);
@@ -286,7 +287,8 @@ void main() {
             ?.fontSize,
         14,
       );
-      expect(find.byKey(const Key('detail-restart')), findsOneWidget);
+      expect(find.byKey(const Key('detail-restart')), findsNothing);
+      expect(find.byKey(const Key('detail-start')), findsNothing);
       expect(find.byKey(const Key('detail-remove')), findsOneWidget);
       final head = tester.getRect(find.byKey(const Key('detail-head')));
       final remove = tester.getRect(find.byKey(const Key('detail-remove')));
@@ -301,6 +303,118 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('agent TTL refreshes in the tab and rail every second', (
+    tester,
+  ) async {
+    tearDownInBody();
+    await pumpTabs(tester);
+
+    final e = manager.createAgent(name: 'box', relay: 'ws://127.0.0.1:8091');
+    selected.value = e.id;
+    await tester.pump();
+
+    String tabMode() => tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byKey(Key('session-tab-${e.id}')),
+            matching: find.byType(Text),
+          ),
+        )
+        .map((text) => text.data ?? '')
+        .firstWhere((text) => text.startsWith('临时'));
+    String railValue() => tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byKey(const Key('rail-ttl-left')),
+            matching: find.byType(Text),
+          ),
+        )
+        .last
+        .data!;
+
+    expect(railValue(), '未开始');
+    expect(find.text('00:00'), findsNothing);
+
+    final agent = e.agent!;
+    agent.state.status = SessionStatus.paired;
+    agent.state.ttl = const Duration(minutes: 2);
+    agent.state.startedAt = DateTime.now();
+    agent.notifyListeners();
+    await tester.pump();
+
+    final tabBefore = tabMode();
+    final railBefore = railValue();
+    expect(tabBefore, '临时 $railBefore');
+    expect(tabBefore, isNot('临时 2h'));
+
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1100)),
+    );
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(railValue(), isNot(railBefore));
+    expect(tabMode(), '临时 ${railValue()}');
+    expect(tabMode(), isNot(tabBefore));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('detail head keeps only remove across the status matrix', (
+    tester,
+  ) async {
+    tearDownInBody();
+    await pumpTabs(tester);
+
+    final entries = [
+      manager.createAgent(name: 'agent', relay: 'ws://127.0.0.1:8091'),
+      manager.createController(name: 'controller', code: 'ABCD-1234'),
+    ];
+
+    for (final e in entries) {
+      selected.value = e.id;
+      for (final status in SessionStatus.values) {
+        if (e.isAgent) {
+          e.agent!.state.status = status;
+          e.agent!.notifyListeners();
+        } else {
+          e.controller!.state.status = status;
+          e.controller!.notifyListeners();
+        }
+        await tester.pump();
+
+        final buttons = tester
+            .widgetList<KBtn>(
+              find.descendant(
+                of: find.byKey(const Key('detail-head')),
+                matching: find.byType(KBtn),
+              ),
+            )
+            .toList();
+        expect(buttons, hasLength(1), reason: '${e.role} $status');
+        expect(buttons.single.label, '移除');
+        expect(
+          buttons.single.onTap != null,
+          status != SessionStatus.stopping,
+          reason: '${e.role} $status remove',
+        );
+        expect(find.byKey(const Key('detail-start')), findsNothing);
+        expect(find.byKey(const Key('detail-restart')), findsNothing);
+        final close = tester.widget<GestureDetector>(
+          find.byKey(Key('session-close-${e.id}')),
+        );
+        expect(
+          close.onTap != null,
+          status != SessionStatus.stopping,
+          reason: '${e.role} $status tab close',
+        );
+      }
+    }
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets(
     'tabs use contiguous rectangles with separators and a filled selection',
@@ -755,7 +869,9 @@ void main() {
     );
     selected.value = c.id;
     await tester.pump();
-    expect(find.byKey(const Key('detail-start')), findsOneWidget);
+    expect(find.byKey(const Key('detail-start')), findsNothing);
+    expect(find.byKey(const Key('detail-restart')), findsNothing);
+    expect(find.byKey(const Key('detail-remove')), findsOneWidget);
     expect(find.byKey(const Key('detail-attach')), findsNothing);
     expect(find.text('按 sid 接管'), findsNothing);
     expect(

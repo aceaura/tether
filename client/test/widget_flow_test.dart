@@ -127,8 +127,8 @@ void main() {
     expect(find.byKey(const Key('detail-name')), findsOneWidget);
     expect(find.byKey(const Key('relay-input')), findsNothing);
 
-    // 详情头唯一主操作：未存活时是「启动」。
-    await _tap(tester, 'detail-start');
+    // 详情头只保留「移除」，从底部建立连接。
+    await _tap(tester, 'rail-start');
     await tester.pump();
     expect(manager.sessions.first.status, SessionStatus.starting);
     expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));

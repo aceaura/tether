@@ -23,15 +23,15 @@ String roleLabel(ClientRole r) => r == ClientRole.agent ? '被控端' : '控制�
 
 /// 状态文字标签（可达性：状态不能只靠颜色点）。
 String statusLabel(SessionStatus s) => switch (s) {
-      SessionStatus.config => '未启动',
-      SessionStatus.starting => '连接中',
-      SessionStatus.pairing => '等待配对',
-      SessionStatus.retrying => '重连中',
-      SessionStatus.paired => '已配对',
-      SessionStatus.stopping => '停止中',
-      SessionStatus.stopped => '已停止',
-      SessionStatus.error => '异常',
-    };
+  SessionStatus.config => '未启动',
+  SessionStatus.starting => '连接中',
+  SessionStatus.pairing => '等待配对',
+  SessionStatus.retrying => '重连中',
+  SessionStatus.paired => '已配对',
+  SessionStatus.stopping => '停止中',
+  SessionStatus.stopped => '已停止',
+  SessionStatus.error => '异常',
+};
 
 /// relay 的尾段（次行元信息用）：`tether1:<region>:<apiId>` → `<region>:<apiId>`，
 /// URL → 去掉 scheme 后的 `host/path`。
@@ -72,8 +72,9 @@ Duration? ttlLeftOf(SessionEntry e) {
   final a = e.agent;
   if (a != null) return a.ttlLeft;
   final c = e.controller;
-  if (c != null && c.state.ttlLeftSec > 0) {
-    return Duration(seconds: c.state.ttlLeftSec);
+  if (c != null) {
+    final left = c.ttlLeft;
+    if (left > Duration.zero) return left;
   }
   return null;
 }
@@ -110,7 +111,12 @@ bool inCooldown(SessionEntry e) => cooldownText(e) != null;
 /// 托盘菜单的一条纯数据（Requirement 1.5 / 6.5）；抽出来是为了能单测，
 /// native 菜单项在单测里建不出来。
 class TrayEntry {
-  const TrayEntry(this.label, this.action, {this.enabled = true, this.separatorBefore = false});
+  const TrayEntry(
+    this.label,
+    this.action, {
+    this.enabled = true,
+    this.separatorBefore = false,
+  });
 
   final String label;
 
@@ -128,11 +134,19 @@ List<TrayEntry> buildTrayEntries(SessionManager m) {
   ];
   for (final e in m.sessions) {
     final name = displayName(e);
-    out.add(TrayEntry('${roleLabel(e.role)} $name · ${statusLabel(e.status)}', 'info:${e.id}',
-        enabled: false, separatorBefore: out.length == 2));
-    out.add(e.live
-        ? TrayEntry('${e.isAgent ? '停止' : '断开'} $name', 'stop:${e.id}')
-        : TrayEntry('启动 $name', 'start:${e.id}'));
+    out.add(
+      TrayEntry(
+        '${roleLabel(e.role)} $name · ${statusLabel(e.status)}',
+        'info:${e.id}',
+        enabled: false,
+        separatorBefore: out.length == 2,
+      ),
+    );
+    out.add(
+      e.live
+          ? TrayEntry('${e.isAgent ? '停止' : '断开'} $name', 'stop:${e.id}')
+          : TrayEntry('启动 $name', 'start:${e.id}'),
+    );
   }
   out.add(const TrayEntry('退出 Tether Desktop', 'quit', separatorBefore: true));
   return out;
@@ -154,8 +168,10 @@ class RoleBadge extends StatelessWidget {
         border: Border.all(color: roleBd(role)),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(roleLabel(role),
-          style: C.monoStyle(size: 10.5, color: color, w: FontWeight.w600)),
+      child: Text(
+        roleLabel(role),
+        style: C.monoStyle(size: 10.5, color: color, w: FontWeight.w600),
+      ),
     );
   }
 }
@@ -179,8 +195,10 @@ class ModeBadge extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
-        Text(modeBadgeText(entry),
-            style: C.monoStyle(size: 11, color: color, w: FontWeight.w600)),
+        Text(
+          modeBadgeText(entry),
+          style: C.monoStyle(size: 11, color: color, w: FontWeight.w600),
+        ),
       ],
     );
   }
@@ -200,7 +218,10 @@ class StatusTag extends StatelessWidget {
         Container(
           width: 7,
           height: 7,
-          decoration: BoxDecoration(color: statusColor(status), shape: BoxShape.circle),
+          decoration: BoxDecoration(
+            color: statusColor(status),
+            shape: BoxShape.circle,
+          ),
         ),
         const SizedBox(width: 6),
         Text(statusLabel(status), style: C.monoStyle(size: 11.5, color: C.ink)),

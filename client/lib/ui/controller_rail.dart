@@ -212,7 +212,12 @@ class _ControllerRailState extends State<ControllerRail> {
                     children: [
                       Kv(
                         '剩余',
-                        fmtDur(Duration(seconds: s.ttlLeftSec)),
+                        s.connectedAt == null
+                            ? '未开始'
+                            : c.remoteNoExpiry
+                            ? '不限'
+                            : fmtDur(c.ttlLeft),
+                        key: const Key('rail-ttl-left'),
                         valueColor: C.ink,
                       ),
                       Text(

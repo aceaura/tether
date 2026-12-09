@@ -65,6 +65,7 @@ class _SessionTabsViewState extends State<SessionTabsView> {
   final ScrollController _tabScroll = ScrollController();
   final Map<String, GlobalKey> _tabKeys = {};
   final Map<String, GlobalKey> _draftKeys = {};
+  final Set<String> _pendingActions = {};
 
   @override
   void dispose() {
@@ -122,10 +123,30 @@ class _SessionTabsViewState extends State<SessionTabsView> {
     });
   }
 
+  bool _removeEnabled(SessionEntry e) =>
+      e.status != SessionStatus.stopping && !_pendingActions.contains(e.id);
+
+  Future<void> _runAction(
+    SessionEntry e,
+    Future<void> Function() action,
+  ) async {
+    if (_pendingActions.contains(e.id)) return;
+    setState(() => _pendingActions.add(e.id));
+    try {
+      await action();
+    } finally {
+      _pendingActions.remove(e.id);
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _remove(SessionEntry e) async {
+    if (!_removeEnabled(e)) return;
     final wasSelected = e.id == widget.selectedId && !widget.creating;
-    await widget.manager.remove(e.id);
-    if (wasSelected) widget.onSelect(null);
+    await _runAction(e, () async {
+      await widget.manager.remove(e.id);
+      if (wasSelected) widget.onSelect(null);
+    });
   }
 
   /// 草稿按顺序排在真实会话之后，共同参与键盘导航。
@@ -391,16 +412,20 @@ class _SessionTabsViewState extends State<SessionTabsView> {
                 const SizedBox(width: 8),
                 Semantics(
                   button: true,
+                  enabled: _removeEnabled(e),
                   label: '关闭会话 ${displayName(e)}',
                   child: GestureDetector(
                     key: Key('session-close-${e.id}'),
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => _remove(e),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Text(
-                        '×',
-                        style: C.monoStyle(size: 14, color: C.dim),
+                    onTap: _removeEnabled(e) ? () => _remove(e) : null,
+                    child: Opacity(
+                      opacity: _removeEnabled(e) ? 1 : 0.45,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          '×',
+                          style: C.monoStyle(size: 14, color: C.dim),
+                        ),
                       ),
                     ),
                   ),
@@ -471,7 +496,6 @@ class _SessionTabsViewState extends State<SessionTabsView> {
   }
 
   Widget _detailHead(SessionEntry e) {
-    final accent = roleColor(e.role);
     return Container(
       key: const Key('detail-head'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -505,24 +529,9 @@ class _SessionTabsViewState extends State<SessionTabsView> {
             ),
           ),
           const SizedBox(width: 8),
-          if (e.live)
-            KBtn(
-              '重启',
-              () => widget.manager.restart(e.id),
-              key: const Key('detail-restart'),
-            )
-          else
-            KBtn(
-              '启动',
-              () => widget.manager.start(e.id),
-              key: const Key('detail-start'),
-              kind: KBtnKind.role,
-              roleColor: accent,
-            ),
-          const SizedBox(width: 6),
           KBtn(
             '移除',
-            () => _remove(e),
+            _removeEnabled(e) ? () => _remove(e) : null,
             key: const Key('detail-remove'),
             kind: KBtnKind.danger,
           ),

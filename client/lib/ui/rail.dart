@@ -189,7 +189,12 @@ class _RailState extends State<Rail> {
                   KCard(
                     title: 'TTL',
                     children: [
-                      Kv('剩余', fmtDur(c.ttlLeft), valueColor: C.ink),
+                      Kv(
+                        '剩余',
+                        s.startedAt == null ? '未开始' : fmtDur(c.ttlLeft),
+                        key: const Key('rail-ttl-left'),
+                        valueColor: C.ink,
+                      ),
                       Kv('空闲', fmtDur(c.idleLeft)),
                     ],
                   ),
