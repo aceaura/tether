@@ -183,6 +183,11 @@ tether-agent -long -name lab                                        # 长期会�
 `~/.tether/config`，**不启动 agent、也不转发 agent 参数**（`sh -s -- agent` 后面的额外
 参数会被丢弃），所以高级参数一律在启动 `tether-agent` 那一步给。
 
+**首启配置向导**：交互终端下启动且未配置 relay 时，`tether-agent` 自动进入交互向导，
+依次询问 relay（默认线上公共端点）/ mode / 是否长期 / 主机名，回车取默认值，答案写入
+`~/.tether/config` 后继续启动，之后裸跑 `tether-agent` 即可；`tether-agent config`
+可随时重走向导。管道/脚本等非终端环境不弹向导，仍按原规则报 `-relay is required`。
+
 ### 需要管理员权限时（单会话）
 
 agent 一律以启动它的进程身份运行，**没有**任何提权标志，也不会保存或代输密码；协议内同样没有提权通道（配对码是唯一凭据）。需要管理员/root 权限时，**由持有者以管理员身份启动 agent**，始终只存在**一个**会话，会话名不加任何后缀：

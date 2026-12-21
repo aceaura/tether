@@ -396,7 +396,9 @@ relay URL 三种形态：`wss://…`（公网 TLS）、`ws://…`（回环/stub�
 
 ```
 tether-agent -relay <URL> [-mode auto|gui|shell] [-long] [-ttl 2h] [-idle 15m] [-pair-ttl 5m] [-name 标签] [-v] [-h]
+tether-agent config    # 交互式配置向导（relay/mode/长期/主机名），答案写入 ~/.tether/config
 ```
+- **首启向导**：交互终端下启动且未配置 relay 时自动进入上述向导（回车取默认值，relay 默认线上公共端点），保存后继续启动；非终端（管道/脚本）不弹向导，仍报 `-relay is required`（exit 2）。已有配置时可用 `tether-agent config` 重新配置。
 - `-relay`：必填（或 `TETHER_RELAY_URL`）。
 - `-mode`：默认 `auto`（自动探测图形会话）；`gui`=键鼠+截屏+exec，`shell`=纯控制台仅 exec（§22.6）。
 - `-long`（env `TETHER_LONG`）：**长期会话**——不设 TTL / 空闲上限，持续心跳，断线自动 resume；

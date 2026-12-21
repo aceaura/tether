@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"strconv"
@@ -10,6 +11,9 @@ import (
 	"github.com/aceaura/tether/internal/crypto"
 	"github.com/aceaura/tether/internal/guimode"
 )
+
+// errRelayRequired triggers the interactive first-run setup on a terminal.
+var errRelayRequired = errors.New("-relay is required (or set TETHER_RELAY_URL, or run 'tether-agent config')")
 
 // Pair-code validity bounds. The lower bound keeps the agent's code rotation
 // clear of the relay's per-IP hello budget (20 per 10 min); the upper bound
@@ -32,6 +36,10 @@ type agentFlags struct {
 
 func parseFlags(args []string, f config.File) (agentFlags, error) {
 	fs := flag.NewFlagSet("tether-agent", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage:\n  tether-agent [flags]\n  tether-agent config   interactive setup, saved to %s\n\nFlags:\n", config.Path())
+		fs.PrintDefaults()
+	}
 	var out agentFlags
 	fs.StringVar(&out.relay, "relay", f.Get("TETHER_RELAY_URL"), "relay endpoint: wss:// URL or tether1:<region>:<apiId> (env TETHER_RELAY_URL)")
 	fs.StringVar(&out.mode, "mode", f.GetOr("auto", "TETHER_MODE"), "session mode: auto | gui | shell, auto detects a graphical session (env TETHER_MODE)")
@@ -64,7 +72,7 @@ func parseFlags(args []string, f config.File) (agentFlags, error) {
 		}
 	}
 	if out.relay == "" {
-		return out, fmt.Errorf("-relay is required (or set TETHER_RELAY_URL)")
+		return out, errRelayRequired
 	}
 	if _, err := config.ParseRelayURL(out.relay); err != nil {
 		return out, err
