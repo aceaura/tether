@@ -559,6 +559,25 @@ func TestPingPong(t *testing.T) {
 	recvType(t, ctx, ps.agent, wire.TypePong)
 }
 
+func TestPingRejectsMissingSession(t *testing.T) {
+	for _, role := range []string{"agent", "client"} {
+		t.Run(role, func(t *testing.T) {
+			ctx := testCtx(t)
+			r, url := startRelay(t, defaultConfig(), nil)
+			ps := pairSession(t, ctx, url, "PINGGONE")
+			r.mu.Lock()
+			delete(r.sessions, ps.sid)
+			r.mu.Unlock()
+			c := ps.agent
+			if role == "client" {
+				c = ps.client
+			}
+			send(t, ctx, c, wire.Frame{T: wire.TypePing, Sid: ps.sid})
+			expectErrCode(t, ctx, c, wire.CodeSessionNotFound)
+		})
+	}
+}
+
 func TestPendingAgentDataRejected(t *testing.T) {
 	ctx := testCtx(t)
 	_, url := startRelay(t, defaultConfig(), nil)

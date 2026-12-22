@@ -402,8 +402,9 @@ func (c *Conn) doResume(ctx context.Context, ws *websocket.Conn) error {
 	}
 }
 
-// keepaliveLoop sends application-level pings when idle and force-closes the
-// connection on pong timeout so resumeLoop reconnects (requirement 3A.3).
+// keepaliveLoop sends fixed-period application-level pings and force-closes
+// the connection on pong timeout so resumeLoop reconnects. Relay-side ping
+// handling also verifies that the session record still exists.
 func (c *Conn) keepaliveLoop(ws *websocket.Conn, ctx context.Context, ka *wire.Keepalive) {
 	if err := ka.Run(ctx); err != nil && ctx.Err() == nil {
 		c.logf("keepalive: %v", err)

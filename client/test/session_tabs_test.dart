@@ -273,7 +273,7 @@ void main() {
       // 元信息在详情头：relay 尾段 + sid 前 8 位。
       expect(find.textContaining('127.0.0.1:8091'), findsWidgets);
       expect(find.textContaining('abcdef12'), findsWidgets);
-      // 任意状态都保留 tab 关闭入口；存活时点击会先停止再移除。
+      // 任意状态都保留 tab 关闭入口；点击立即移除，存活在后台停止。
       expect(
         find.descendant(of: tab, matching: find.byType(GestureDetector)),
         findsOneWidget,
@@ -303,6 +303,56 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('controller close removes the tab without showing stopping', (
+    tester,
+  ) async {
+    tearDownInBody();
+    await pumpTabs(tester);
+
+    final e = manager.createController(name: 'remote', code: 'ABCD-1234');
+    e.controller!.state.sid = 'abcdef1234';
+    e.controller!.state.status = SessionStatus.paired;
+    selected.value = e.id;
+    await tester.pump();
+
+    await tester.tap(find.byKey(Key('session-close-${e.id}')));
+
+    expect(manager.byId(e.id), isNull);
+    expect(find.text('停止中'), findsNothing);
+    await tester.pump();
+    expect(find.byKey(Key('session-tab-${e.id}')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('controller mode badge waits for the agent report', (tester) async {
+    tearDownInBody();
+    await pumpTabs(tester);
+
+    final e = manager.createController(name: 'remote', code: 'ABCD-1234');
+    selected.value = e.id;
+    await tester.pump();
+    expect(e.effectiveLong, isNull);
+    expect(find.text('由被控端决定'), findsWidgets);
+
+    e.controller!.remoteLong = true;
+    e.controller!.remoteLongKnown = true;
+    e.controller!.notifyListeners();
+    await tester.pump();
+    expect(find.text('长期'), findsWidgets);
+    expect(find.text('由被控端决定'), findsNothing);
+
+    e.controller!.remoteLong = false;
+    e.controller!.state.ttlLeftSec = 120;
+    e.controller!.notifyListeners();
+    await tester.pump();
+    expect(find.textContaining('临时'), findsWidgets);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets('agent TTL refreshes in the tab and rail every second', (
     tester,
@@ -819,7 +869,7 @@ void main() {
   });
 
   testWidgets(
-    'quota lives in the status bar and the budget warnbar appears after three creates',
+    'quota lives in the status bar and the budget warnbar appears after thirty creates',
     (tester) async {
       tearDownInBody();
       await pumpTabs(tester);
@@ -827,8 +877,9 @@ void main() {
       expect(find.byKey(const Key('quota-hint')), findsOneWidget);
       expect(find.byKey(const Key('quota-risk')), findsNothing);
 
-      manager.createAgent(name: 'a', relay: 'ws://127.0.0.1:8091');
-      manager.createAgent(name: 'b', relay: 'ws://127.0.0.1:8091');
+      for (var i = 0; i < 29; i++) {
+        manager.createAgent(name: 'a$i', relay: 'ws://127.0.0.1:8091');
+      }
       // 预算 warnbar 挂在选中会话的详情区。
       selected.value = manager.sessions.first.id;
       await tester.pump();

@@ -10,23 +10,19 @@ class ControllerFormValues {
     this.code = '',
     this.relay = '',
     this.name = '',
-    this.long = false,
     this.connectTimeoutText = '90s',
   });
 
   final String code;
   final String relay;
   final String name;
-
-  /// 会话模式：true = 长期，false = 临时。
-  final bool long;
   final String connectTimeoutText;
 }
 
-/// 控制端会话表单（Requirement 2.3 / 2.7 / 3.1）。
+/// 控制端会话表单（Requirement 2.3 / 2.7）。
 ///
-/// 顺序：配对码 → RELAY → 会话别名 → 会话模式（紧跟会话别名下方，不进高级选项）
-/// → 高级选项（两种模式都默认折叠；临时 = 连接超时，长期 = 连接超时 + 说明行）。
+/// 顺序：配对码 → RELAY → 会话别名 → 被控端模式说明 → 高级选项（默认折叠，连接超时）。
+/// shell / gui 与临时 / 长期均由被控端决定，控制端没有模式选择项。
 ///
 /// 保留的 widget key：`controller-code-input` / `controller-relay-input` /
 /// `controller-name-input` / `controller-start` / `controller-binary-error` /
@@ -59,9 +55,8 @@ class _ControllerFormState extends State<ControllerForm> {
   late final TextEditingController _code;
   late final TextEditingController _name;
   late final TextEditingController _timeout;
-  late bool _long;
 
-  /// 高级选项：临时与长期**都默认折叠**（Requirement 2.7）。
+  /// 高级选项默认折叠（Requirement 2.7）。
   bool _advanced = false;
 
   @override
@@ -72,7 +67,6 @@ class _ControllerFormState extends State<ControllerForm> {
     _code = TextEditingController(text: v.code);
     _name = TextEditingController(text: v.name);
     _timeout = TextEditingController(text: v.connectTimeoutText);
-    _long = v.long;
   }
 
   @override
@@ -88,7 +82,6 @@ class _ControllerFormState extends State<ControllerForm> {
         code: _code.text.trim(),
         relay: _relay.text.trim(),
         name: _name.text.trim(),
-        long: _long,
         connectTimeoutText: _timeout.text.trim(),
       );
 
@@ -151,18 +144,10 @@ class _ControllerFormState extends State<ControllerForm> {
                 decoration: _dec('留空则由远端主机名决定'),
               ),
               const SizedBox(height: 14),
-              // 会话模式紧跟会话别名下方，是表单主区的一行（Requirement 3.1）。
-              _label('会话模式'),
-              Row(
-                children: [
-                  Expanded(
-                      child: _seg('controller-session-mode-temporary', '临时', !_long,
-                          '时长由远端被控端决定', () => setState(() => _long = false))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _seg('controller-session-mode-long', '长期', _long,
-                          '断线自动重连，直到一方主动断开', () => setState(() => _long = true))),
-                ],
+              Text(
+                'shell / gui 与临时 / 长期均由被控端决定，连接后自动显示。',
+                key: const Key('controller-mode-authority-note'),
+                style: C.sansStyle(size: 11.5, color: C.dim),
               ),
               const SizedBox(height: 12),
               GestureDetector(
@@ -227,8 +212,7 @@ class _ControllerFormState extends State<ControllerForm> {
     );
   }
 
-  /// 高级选项内容随会话模式切换（Requirement 2.7）：临时 = 连接超时；
-  /// 长期 = 连接超时 + 一行说明。
+  /// 高级选项只有连接超时，与被控端模式无关。
   List<Widget> _advancedBody() {
     if (!_advanced) return const [];
     return [
@@ -241,12 +225,6 @@ class _ControllerFormState extends State<ControllerForm> {
           ),
         ],
       ),
-      if (_long) ...[
-        const SizedBox(height: 8),
-        Text('长期会话不设时长上限，断线自动重连直到一方主动断开',
-            key: const Key('controller-long-mode-note'),
-            style: C.sansStyle(size: 11.5, color: C.dim)),
-      ],
     ];
   }
 
@@ -269,31 +247,6 @@ class _ControllerFormState extends State<ControllerForm> {
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(6),
           borderSide: const BorderSide(color: C.blue),
-        ),
-      );
-
-  Widget _seg(String key, String title, bool on, String desc, VoidCallback tap) => GestureDetector(
-        key: Key(key),
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          tap();
-          _emit();
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: on ? C.panel2 : C.panel,
-            border: Border.all(color: on ? C.blue : C.line2, width: on ? 1.4 : 1),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: C.monoStyle(size: 13, color: on ? C.blue : C.ink, w: FontWeight.w600)),
-              const SizedBox(height: 2),
-              Text(desc, style: C.sansStyle(size: 11.5, color: C.dim)),
-            ],
-          ),
         ),
       );
 
@@ -326,7 +279,6 @@ class _ControllerConfigViewState extends State<ControllerConfigView> {
       code: s.code,
       relay: s.relay,
       name: s.name,
-      long: c.long,
       connectTimeoutText: c.connectTimeoutText,
     );
   }
@@ -337,7 +289,6 @@ class _ControllerConfigViewState extends State<ControllerConfigView> {
     s.code = v.code;
     s.relay = v.relay;
     s.name = v.name;
-    c.long = v.long;
     c.connectTimeoutText = v.connectTimeoutText;
   }
 

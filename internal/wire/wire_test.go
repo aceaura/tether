@@ -270,7 +270,7 @@ func TestKeepalivePingOnIdle(t *testing.T) {
 	}
 }
 
-func TestKeepaliveTouchResets(t *testing.T) {
+func TestKeepaliveTrafficDoesNotSuppressPing(t *testing.T) {
 	var count atomic.Int32
 	k := NewKeepalive(func(f Frame) error {
 		count.Add(1)
@@ -284,8 +284,8 @@ func TestKeepaliveTouchResets(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	if n := count.Load(); n != 0 {
-		t.Fatalf("sent %d pings despite continuous Touch, want 0", n)
+	if n := count.Load(); n == 0 {
+		t.Fatal("continuous Touch suppressed the periodic ping")
 	}
 }
 

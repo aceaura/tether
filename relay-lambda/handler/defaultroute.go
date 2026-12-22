@@ -438,18 +438,30 @@ func renewIfLong(ctx context.Context, s *relay.Store, c Caller, si relay.Session
 	}
 }
 
-// onPing replies pong. For a long-lived session it also renews the lease
-// (the 4-minute keepalive is the cheapest reliable activity signal); for a
-// short-lived session it still writes nothing — only the two reads needed to
-// learn the session mode.
+// onPing replies pong only while the caller's session still exists. For a
+// long-lived session it also renews the lease; short-lived sessions keep their
+// fixed expiry. A missing record is an explicit session_not_found, never a
+// successful pong that would leave the endpoint looking paired.
 func onPing(ctx context.Context, s *relay.Store, c Caller) error {
 	ci, err := s.GetConn(ctx, c.ConnID)
-	if err == nil && ci.Sid != "" {
-		if si, serr := s.GetSession(ctx, ci.Sid); serr == nil {
-			renewIfLong(ctx, s, c, si)
+	if err != nil {
+		if errors.Is(err, relay.ErrNoConn) {
+			return errf(wire.CodeUnauthenticated, "connection unknown or expired")
 		}
+		return err
 	}
-	return c.Poster.Post(ctx, c.ConnID, wire.Frame{T: wire.TypePong})
+	if ci.Sid == "" {
+		return errf(wire.CodeUnauthenticated, "connection is not paired")
+	}
+	si, err := s.GetSession(ctx, ci.Sid)
+	if err != nil {
+		if errors.Is(err, relay.ErrNoSession) {
+			return errf(wire.CodeSessionNotFound, "session does not exist or has ended; pair again")
+		}
+		return err
+	}
+	renewIfLong(ctx, s, c, si)
+	return c.Poster.Post(ctx, c.ConnID, wire.Frame{T: wire.TypePong, Sid: ci.Sid})
 }
 
 // onBye forwards the farewell to the peer and closes the session (record +

@@ -22,10 +22,6 @@ import (
 const longDowngradeNotice = "[long] relay 未回显 long：relay 不支持长期租约或会话已失效，已降级为重新配对 " +
 	"(this session runs as a temporary one: -ttl / -idle apply)"
 
-// rePairNotice is printed whenever a long-lived session has to pair again
-// because the relay permanently rejected the previous one.
-const rePairNotice = "[long] relay 不支持长期租约或会话已失效，已降级为重新配对"
-
 // sessionDeps injects the pairing / probing / agent steps so the long-lived
 // re-pair loop is unit-testable without touching any relay.
 type sessionDeps struct {
@@ -72,11 +68,10 @@ func run(ctx context.Context, fl agentFlags) error {
 	return sessionLoop(ctx, fl, defaultDeps())
 }
 
-// sessionLoop pairs once and runs the agent. In long mode it wraps the
-// pairing in a re-pair loop: a permanent relay rejection (session_not_found /
-// bad_ticket) or a lost session makes it pair again with a fresh code
-// (backoff + jitter), while quota / auth-window replies wait out the relay
-// window instead of ending the process (requirements 3.4, 3.5, 3.6).
+// sessionLoop pairs once and runs the agent. Long mode re-pairs after any
+// unexpected session loss. Temporary mode keeps its TTL / idle deadlines, but
+// also re-pairs when the relay has permanently lost the session record; an
+// intentional stop, peer bye, TTL expiry or idle timeout still ends it.
 func sessionLoop(ctx context.Context, fl agentFlags, d sessionDeps) error {
 	url, err := config.ParseRelayURL(fl.relay)
 	if err != nil {
@@ -115,18 +110,23 @@ func sessionLoop(ctx context.Context, fl agentFlags, d sessionDeps) error {
 
 	attempt := 0
 	noticed := false
+	repairing := false
+	modeTag := "session"
+	if fl.long {
+		modeTag = "long"
+	}
 	for {
 		tr, info, err := d.pair(ctx, url, fl.ttl, fl.pairTTL, label, fl.long)
 		if err != nil {
-			if !fl.long || ctx.Err() != nil {
+			if (!fl.long && !repairing) || ctx.Err() != nil {
 				return err
 			}
-			// Long mode never exits on a pairing failure: back off and pair
-			// again with a fresh code.
+			// Once established, both modes keep trying to restore a session the
+			// relay lost; long mode also retries its initial pairing.
 			wait := rePairDelay(attempt)
 			attempt++
-			term.Printf("[long] pairing failed: %v (re-pairing in %s)\n", err, wait.Round(time.Millisecond))
-			boot.Logf("LONG RE-PAIR wait=%s err=%v", wait.Round(time.Millisecond), err)
+			term.Printf("[%s] pairing failed: %v (re-pairing in %s)\n", modeTag, err, wait.Round(time.Millisecond))
+			boot.Logf("RE-PAIR mode=%s wait=%s err=%v", modeTag, wait.Round(time.Millisecond), err)
 			if !sleepCtx(ctx, wait) {
 				return nil
 			}
@@ -161,29 +161,28 @@ func sessionLoop(ctx context.Context, fl agentFlags, d sessionDeps) error {
 		if reason == "setup_error" {
 			return runErr
 		}
-		if !fl.long {
-			return runErr
-		}
 		if ctx.Err() != nil {
 			return nil // user stopped the process
 		}
 		if reason == "peer_bye" || errors.Is(runErr, wss.ErrPeerBye) {
 			return nil // the other side disconnected on purpose (requirement 3.8)
 		}
-		if la, ok := tr.(longAware); ok && !la.Long() && !noticed {
-			noticed = true
-			term.Println(longDowngradeNotice)
-			boot.Logf("LONG DOWNGRADED reason=relay_did_not_echo_long")
+		if !fl.long && !errors.Is(runErr, wss.ErrRePairRequired) {
+			return runErr // temporary TTL / idle expiry and other local exits
 		}
+		if fl.long {
+			if la, ok := tr.(longAware); ok && !la.Long() && !noticed {
+				noticed = true
+				term.Println(longDowngradeNotice)
+				boot.Logf("LONG DOWNGRADED reason=relay_did_not_echo_long")
+			}
+		}
+		repairing = true
 		wait := rePairDelay(attempt)
 		attempt++
-		if errors.Is(runErr, wss.ErrRePairRequired) {
-			term.Printf("%s (relay rejected the session: %v)\n", rePairNotice, runErr)
-		} else {
-			term.Printf("[long] session ended (reason=%s): %v — re-pairing in %s\n",
-				reason, runErr, wait.Round(time.Millisecond))
-		}
-		boot.Logf("LONG RE-PAIR reason=%s wait=%s err=%v", reason, wait.Round(time.Millisecond), runErr)
+		term.Printf("[%s] session ended (reason=%s): %v — re-pairing in %s\n",
+			modeTag, reason, runErr, wait.Round(time.Millisecond))
+		boot.Logf("RE-PAIR mode=%s reason=%s wait=%s err=%v", modeTag, reason, wait.Round(time.Millisecond), runErr)
 		if !sleepCtx(ctx, wait) {
 			return nil
 		}

@@ -51,43 +51,66 @@ class ParserContext {
 
 class StdoutParser {
   static final _audit = RegExp(
-      r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (START|RECV|EXEC|SEND|REJECTED|BYE|STOP|ERROR)\b(.*)$');
+    r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (START|RECV|EXEC|SEND|REJECTED|BYE|STOP|ERROR)\b(.*)$',
+  );
   static final _pairCode = RegExp(r'^  PAIR CODE:  ([0-9A-Z]{4}-[0-9A-Z]{4})$');
   static final _valid = RegExp(r'^  valid (\S+);');
-  static final _unreachable =
-      RegExp(r'^\[pair\] relay unreachable: (.*) \(retry in (\S+)\)$');
+  static final _unreachable = RegExp(
+    r'^\[pair\] relay unreachable: (.*) \(retry in (\S+)\)$',
+  );
   static final _quota = RegExp(
-      r'^\[pair\] relay quota/auth window: (.*) \(waiting (\S+), not exiting\)$');
-  static final _longPairFailed =
-      RegExp(r'^\[long\] pairing failed: (.*) \(re-pairing in (\S+)\)$');
-  static final _longEnded = RegExp(
-      r'^\[long\] session ended \(reason=(\S+)\): (.*) — re-pairing in (\S+)$');
+    r'^\[pair\] relay quota/auth window: (.*) \(waiting (\S+), not exiting\)$',
+  );
+  static final _rePairFailed = RegExp(
+    r'^\[(?:long|session)\] pairing failed: (.*) \(re-pairing in (\S+)\)$',
+  );
+  static final _rePairEnded = RegExp(
+    r'^\[(?:long|session)\] session ended \(reason=(\S+)\): (.*) — re-pairing in (\S+)$',
+  );
   static final _longNotice = RegExp(r'^\[long\] (.*)$');
-  static final _rotating = RegExp(r'^\[pair\] code expired unpaired, rotating$');
-  static final _collision = RegExp(r'^\[pair\] code collision, regenerating \((\d)/3\)$');
+  static final _rotating = RegExp(
+    r'^\[pair\] code expired unpaired, rotating$',
+  );
+  static final _collision = RegExp(
+    r'^\[pair\] code collision, regenerating \((\d)/3\)$',
+  );
   static final _paired = RegExp(r'^\[paired\] session (\S+) established$');
   static final _mode = RegExp(r'^mode: (gui|shell)$');
-  static final _resultHead =
-      RegExp(r'^<<< RESULT id=(\S+) client=(\S+) shell=(\S+) exit=(-?\d+) truncated=(true|false)$');
+  static final _resultHead = RegExp(
+    r'^<<< RESULT id=(\S+) client=(\S+) shell=(\S+) exit=(-?\d+) truncated=(true|false)$',
+  );
   static final _warning = RegExp(r'^warning: (.*)$');
   static final _sep = RegExp(r'^={10,}$');
-  static final _recv = RegExp(r'^id=(\S+) client=(\S+) shell=(\S*) cwd=(\S*) timeout=(\d+)s');
+  static final _recv = RegExp(
+    r'^id=(\S+) client=(\S+) shell=(\S*) cwd=(\S*) timeout=(\d+)s',
+  );
   static final _recvInput = RegExp(r'^id=(\S+) client=(\S+) events=(\d+)');
-  static final _recvScreen = RegExp(r'^id=(\S+) client=(\S+) monitor=(\d+)(?: level=(\d+))?');
-  static final _exec = RegExp(r'^id=(\S+) exit=(-?\d+) dur=(\d+)ms truncated=(true|false) timed_out=(true|false)');
-  static final _execInput = RegExp(r'^id=(\S+) injected=(\d+) dur=(\d+)ms(?: failed="((?:[^"\\]|\\.)*)")?');
-  static final _execScreen =
-      RegExp(r'^id=(\S+) level=(\d+) bytes=(\d+) sha=(\S+) (\d+)x(\d+) monitor=(\d+) dur=(\d+)ms');
-  static final _rejected = RegExp(r'^(?:ctrl )?id=(\S+) reason="((?:[^"\\]|\\.)*)"');
+  static final _recvScreen = RegExp(
+    r'^id=(\S+) client=(\S+) monitor=(\d+)(?: level=(\d+))?',
+  );
+  static final _exec = RegExp(
+    r'^id=(\S+) exit=(-?\d+) dur=(\d+)ms truncated=(true|false) timed_out=(true|false)',
+  );
+  static final _execInput = RegExp(
+    r'^id=(\S+) injected=(\d+) dur=(\d+)ms(?: failed="((?:[^"\\]|\\.)*)")?',
+  );
+  static final _execScreen = RegExp(
+    r'^id=(\S+) level=(\d+) bytes=(\d+) sha=(\S+) (\d+)x(\d+) monitor=(\d+) dur=(\d+)ms',
+  );
+  static final _rejected = RegExp(
+    r'^(?:ctrl )?id=(\S+) reason="((?:[^"\\]|\\.)*)"',
+  );
   static final _purpose = RegExp(r'purpose="((?:[^"\\]|\\.)*)"');
   static final _thumb = RegExp(r'thumb="((?:[^"\\]|\\.)*)"');
   // Older agents prefix the START fields with `policy=…`; the field is gone
   // now, so it is tolerated as an optional non-capturing prefix. `long=…` is
   // likewise optional: long-lived agents print it between ttl and agent.
   static final _start = RegExp(
-      r'^(?:policy=\S+ )?mode=(\S+) host=(\S+) user=(\S+) ttl=(\S+) (?:long=\S+ )?agent=(\S+)');
+    r'^(?:policy=\S+ )?mode=(\S+) host=(\S+) user=(\S+) ttl=(\S+) (?:long=\S+ )?agent=(\S+)',
+  );
   static final _startClient = RegExp(
-      r'^sid=(\S+) name=(\S+) host=(\S+) (?:policy=\S+ )?mode=(\S*) os=(\S*) arch=(\S*) shell=(\S*)');
+    r'^sid=(\S+) name=(\S+) host=(\S+) (?:policy=\S+ )?mode=(\S*) os=(\S*) arch=(\S*) shell=(\S*)',
+  );
   static final _inputSummary = RegExp(r'^\s+\d+ events: (.*)$');
   static final _dur = RegExp(r'(\d+)([hms])');
 
@@ -123,8 +146,22 @@ class StdoutParser {
     final line = raw.replaceAll('\r', '');
     final ev = <LogEvent>[];
     final sig = <Signal>[];
-    LogEvent e(LogTag t, String m, {int bo = 0, int bi = 0, String? purpose, String? thumbPath}) =>
-        LogEvent(now, t, m, bytesOut: bo, bytesIn: bi, purpose: purpose, thumbPath: thumbPath);
+    LogEvent e(
+      LogTag t,
+      String m, {
+      int bo = 0,
+      int bi = 0,
+      String? purpose,
+      String? thumbPath,
+    }) => LogEvent(
+      now,
+      t,
+      m,
+      bytesOut: bo,
+      bytesIn: bi,
+      purpose: purpose,
+      thumbPath: thumbPath,
+    );
     String? quoted(RegExp re, String s) {
       final m = re.firstMatch(s);
       return m == null ? null : _unescape(m.group(1)!);
@@ -134,20 +171,34 @@ class StdoutParser {
       final pending = ctx.pendingInput!;
       ctx.pendingInput = null;
       final summary = _inputSummary.firstMatch(line);
-      ev.add(LogEvent(now, LogTag.input, pending.msg,
+      ev.add(
+        LogEvent(
+          now,
+          LogTag.input,
+          pending.msg,
           bytesIn: pending.bytesIn,
           purpose: pending.purpose,
-          inputDetail: summary == null ? null : renderInputDetail(summary.group(1)!)));
+          inputDetail: summary == null
+              ? null
+              : renderInputDetail(summary.group(1)!),
+        ),
+      );
       if (summary != null) return ParseOutcome(events: ev, signals: sig);
     }
 
     if (ctx.inResult) {
       if (line == '  ------------------') {
         ctx.inResult = false;
-        ev.add(LogEvent(now, LogTag.result, '${ctx.resultHead} · ${ctx.resultOut}B',
+        ev.add(
+          LogEvent(
+            now,
+            LogTag.result,
+            '${ctx.resultHead} · ${ctx.resultOut}B',
             bytesOut: ctx.resultOut,
             cmdText: ctx.cmdById[ctx.resultId],
-            body: _body(ctx)));
+            body: _body(ctx),
+          ),
+        );
         ctx.resultOut = 0;
         ctx.resultHead = '';
         ctx.resultId = '';
@@ -161,7 +212,8 @@ class StdoutParser {
       } else if (line.startsWith('  ') && ctx.resultSection.isNotEmpty) {
         final text = line.substring(2);
         ctx.resultOut += utf8.encode(text).length;
-        (ctx.resultSection == 'stdout' ? ctx.resultStdout : ctx.resultStderr).add(text);
+        (ctx.resultSection == 'stdout' ? ctx.resultStdout : ctx.resultStderr)
+            .add(text);
       }
       return ParseOutcome(events: ev, signals: sig);
     }
@@ -171,13 +223,23 @@ class StdoutParser {
         final id = ctx.pendingRecvId!;
         final cmd = line.substring(7);
         ctx.rememberCmd(id, cmd);
-        ev.add(e(LogTag.cmd, 'exec id=$id · client=${ctx.pendingRecvClient} · "$cmd"',
-            bi: utf8.encode(cmd).length));
+        ev.add(
+          e(
+            LogTag.cmd,
+            'exec id=$id · client=${ctx.pendingRecvClient} · "$cmd"',
+            bi: utf8.encode(cmd).length,
+          ),
+        );
         ctx.pendingRecvId = null;
         ctx.pendingRecvClient = null;
         return ParseOutcome(events: ev, signals: sig);
       }
-      ev.add(e(LogTag.cmd, 'exec id=${ctx.pendingRecvId} · client=${ctx.pendingRecvClient}'));
+      ev.add(
+        e(
+          LogTag.cmd,
+          'exec id=${ctx.pendingRecvId} · client=${ctx.pendingRecvClient}',
+        ),
+      );
       ctx.pendingRecvId = null;
       ctx.pendingRecvClient = null;
       // fall through: current line still needs parsing
@@ -196,8 +258,14 @@ class StdoutParser {
         ctx.pendingResId = null;
         return ParseOutcome(events: ev, signals: sig);
       }
-      ev.add(LogEvent(now, LogTag.result, ctx.pendingResHead!,
-          cmdText: ctx.cmdById[ctx.pendingResId!]));
+      ev.add(
+        LogEvent(
+          now,
+          LogTag.result,
+          ctx.pendingResHead!,
+          cmdText: ctx.cmdById[ctx.pendingResId!],
+        ),
+      );
       ctx.pendingResHead = null;
       ctx.pendingResId = null;
       // fall through: the line after a body-less result still needs parsing
@@ -211,23 +279,38 @@ class StdoutParser {
         case 'START':
           final m = _start.firstMatch(rest);
           if (m != null) {
-            sig.add(StartSignal(
+            sig.add(
+              StartSignal(
                 ttl: parseGoDuration(m.group(4)!),
                 agentVersion: m.group(5)!,
-                mode: m.group(1)!));
-            ev.add(e(LogTag.caps, 'probe ok · mode=${m.group(1)} · host=${m.group(2)} · agent ${m.group(5)}'));
+                mode: m.group(1)!,
+              ),
+            );
+            ev.add(
+              e(
+                LogTag.caps,
+                'probe ok · mode=${m.group(1)} · host=${m.group(2)} · agent ${m.group(5)}',
+              ),
+            );
           } else {
             final c = _startClient.firstMatch(rest);
             if (c != null) {
-              sig.add(ControllerStartSignal(
+              sig.add(
+                ControllerStartSignal(
                   name: c.group(2)!,
                   host: c.group(3)!,
                   mode: c.group(4)!,
                   os: c.group(5)!,
                   arch: c.group(6)!,
-                  shell: c.group(7)!));
-              ev.add(e(LogTag.caps,
-                  'session ${c.group(2)} · ${c.group(5)}/${c.group(6)} · mode=${c.group(4)}'));
+                  shell: c.group(7)!,
+                ),
+              );
+              ev.add(
+                e(
+                  LogTag.caps,
+                  'session ${c.group(2)} · ${c.group(5)}/${c.group(6)} · mode=${c.group(4)}',
+                ),
+              );
             }
           }
         case 'RECV':
@@ -235,19 +318,28 @@ class StdoutParser {
             final m = _recvInput.firstMatch(rest.substring(6));
             if (m != null) {
               final n = int.parse(m.group(3)!);
-              ctx.pendingInput = PendingInput('input events=$n · client=${m.group(2)}',
-                  bytesIn: n * 64, purpose: quoted(_purpose, rest));
+              ctx.pendingInput = PendingInput(
+                'input events=$n · client=${m.group(2)}',
+                bytesIn: n * 64,
+                purpose: quoted(_purpose, rest),
+              );
             }
           } else if (rest.startsWith('screen ')) {
             final m = _recvScreen.firstMatch(rest.substring(7));
             if (m != null) {
-              ev.add(e(LogTag.screen, 'capture request · monitor=${m.group(3)} · client=${m.group(2)}'));
+              ev.add(
+                e(
+                  LogTag.screen,
+                  'capture request · monitor=${m.group(3)} · client=${m.group(2)}',
+                ),
+              );
             }
           } else if (rest.startsWith('res ')) {
             final m = _exec.firstMatch(rest.substring(4));
             if (m != null) {
               ctx.pendingResId = m.group(1);
-              ctx.pendingResHead = 'result id=${m.group(1)} · exit=${m.group(2)} · ${m.group(3)}ms'
+              ctx.pendingResHead =
+                  'result id=${m.group(1)} · exit=${m.group(2)} · ${m.group(3)}ms'
                   ' · truncated=${m.group(4)}'
                   '${m.group(5) == 'true' ? ' · timed_out=true' : ''}';
             }
@@ -263,18 +355,27 @@ class StdoutParser {
             final m = _recvInput.firstMatch(rest.substring(6));
             if (m != null) {
               final n = int.parse(m.group(3)!);
-              ctx.pendingInput = PendingInput('input events=$n · client=${m.group(2)}',
-                  bytesIn: n * 64, purpose: quoted(_purpose, rest));
+              ctx.pendingInput = PendingInput(
+                'input events=$n · client=${m.group(2)}',
+                bytesIn: n * 64,
+                purpose: quoted(_purpose, rest),
+              );
             }
           } else if (rest.startsWith('screen ')) {
             final m = _recvScreen.firstMatch(rest.substring(7));
             if (m != null) {
-              ev.add(e(LogTag.screen,
-                  'capture request · monitor=${m.group(3)} · level=${m.group(4) ?? '0'} · client=${m.group(2)}'));
+              ev.add(
+                e(
+                  LogTag.screen,
+                  'capture request · monitor=${m.group(3)} · level=${m.group(4) ?? '0'} · client=${m.group(2)}',
+                ),
+              );
             }
           } else {
             // The daemon prefixes its command sends with `cmd `; the agent does not.
-            final m = _recv.firstMatch(rest.startsWith('cmd ') ? rest.substring(4) : rest);
+            final m = _recv.firstMatch(
+              rest.startsWith('cmd ') ? rest.substring(4) : rest,
+            );
             if (m != null) {
               ctx.pendingRecvId = m.group(1);
               ctx.pendingRecvClient = m.group(2);
@@ -286,29 +387,44 @@ class StdoutParser {
             if (m != null) {
               final failed = m.group(4);
               ctx.pendingInput = PendingInput(
-                  'injected=${m.group(2)} · ${m.group(3)}ms${failed != null ? ' · failed=${_unescape(failed)}' : ''}',
-                  purpose: quoted(_purpose, rest));
+                'injected=${m.group(2)} · ${m.group(3)}ms${failed != null ? ' · failed=${_unescape(failed)}' : ''}',
+                purpose: quoted(_purpose, rest),
+              );
             }
           } else if (rest.startsWith('screen ')) {
             final m = _execScreen.firstMatch(rest.substring(7));
             if (m != null) {
               final bytes = int.parse(m.group(3)!);
-              ev.add(e(LogTag.screen,
+              ev.add(
+                e(
+                  LogTag.screen,
                   'capture level=${m.group(2)} · ${m.group(5)}x${m.group(6)} · ${bytes}B · ${m.group(8)}ms',
-                  bo: bytes, thumbPath: quoted(_thumb, rest)));
+                  bo: bytes,
+                  thumbPath: quoted(_thumb, rest),
+                ),
+              );
             }
           } else {
             final m = _exec.firstMatch(rest);
             if (m != null) {
-              ev.add(LogEvent(now, LogTag.result,
+              ev.add(
+                LogEvent(
+                  now,
+                  LogTag.result,
                   'result id=${m.group(1)} · exit=${m.group(2)} · ${m.group(3)}ms · truncated=${m.group(4)}',
-                  cmdText: ctx.cmdById[m.group(1)!]));
+                  cmdText: ctx.cmdById[m.group(1)!],
+                ),
+              );
             }
           }
         case 'REJECTED':
           final m = _rejected.firstMatch(rest);
-          ev.add(e(LogTag.warn,
-              'rejected id=${m?.group(1) ?? '?'} · ${m == null ? rest : _unescape(m.group(2)!)}'));
+          ev.add(
+            e(
+              LogTag.warn,
+              'rejected id=${m?.group(1) ?? '?'} · ${m == null ? rest : _unescape(m.group(2)!)}',
+            ),
+          );
         case 'BYE':
           ev.add(e(LogTag.relay, 'bye $rest'));
           sig.add(ByeSignal());
@@ -334,7 +450,12 @@ class StdoutParser {
     final un = _unreachable.firstMatch(line);
     if (un != null) {
       sig.add(RetrySignal(un.group(1)!));
-      ev.add(e(LogTag.relay, 'relay unreachable: ${un.group(1)} (retry in ${un.group(2)})'));
+      ev.add(
+        e(
+          LogTag.relay,
+          'relay unreachable: ${un.group(1)} (retry in ${un.group(2)})',
+        ),
+      );
       return ParseOutcome(events: ev, signals: sig);
     }
     final q = _quota.firstMatch(line);
@@ -343,21 +464,31 @@ class StdoutParser {
       // （Requirement 1.8）。
       final wait = parseGoDuration(q.group(2)!);
       sig.add(CooldownSignal(q.group(1)!, wait));
-      ev.add(e(LogTag.warn,
-          'relay 限流/认证窗口：${q.group(1)}（冷却 ${q.group(2)}，不退出）'));
+      ev.add(
+        e(LogTag.warn, 'relay 限流/认证窗口：${q.group(1)}（冷却 ${q.group(2)}，不退出）'),
+      );
       return ParseOutcome(events: ev, signals: sig);
     }
-    final lf = _longPairFailed.firstMatch(line);
+    final lf = _rePairFailed.firstMatch(line);
     if (lf != null) {
       sig.add(RetrySignal(lf.group(1)!));
-      ev.add(e(LogTag.relay, 'long pairing failed: ${lf.group(1)} (re-pairing in ${lf.group(2)})'));
+      ev.add(
+        e(
+          LogTag.relay,
+          'pairing failed: ${lf.group(1)} (re-pairing in ${lf.group(2)})',
+        ),
+      );
       return ParseOutcome(events: ev, signals: sig);
     }
-    final le = _longEnded.firstMatch(line);
+    final le = _rePairEnded.firstMatch(line);
     if (le != null) {
       sig.add(RetrySignal(le.group(2)!));
-      ev.add(e(LogTag.relay,
-          'long session ended (reason=${le.group(1)}): ${le.group(2)} — re-pairing in ${le.group(3)}'));
+      ev.add(
+        e(
+          LogTag.relay,
+          'session ended (reason=${le.group(1)}): ${le.group(2)} — re-pairing in ${le.group(3)}',
+        ),
+      );
       return ParseOutcome(events: ev, signals: sig);
     }
     final ln = _longNotice.firstMatch(line);
@@ -447,7 +578,9 @@ class StdoutParser {
   }
 
   static String? _section(List<String> lines) {
-    if (lines.isEmpty || (lines.length == 1 && lines.first == '(empty)')) return null;
+    if (lines.isEmpty || (lines.length == 1 && lines.first == '(empty)')) {
+      return null;
+    }
     return lines.join('\n');
   }
 }

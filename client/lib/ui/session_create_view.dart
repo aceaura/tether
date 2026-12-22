@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../agent/models.dart';
@@ -11,7 +13,7 @@ import 'toast.dart';
 
 /// 会话创建页（Requirement 2）：未选身份时居中显示身份二选一，选中后移除
 /// 身份选择区并展开该身份的表单。校验失败只走右下角提示小窗，**不 spawn 进程、不发起 connect**；
-/// 创建成功后由调用方跳转会话管理页并选中新会话。
+/// 创建成功后由调用方跳转会话管理页并选中新会话，本页立即启动 / 连接该会话。
 class SessionCreateView extends StatefulWidget {
   const SessionCreateView({
     super.key,
@@ -23,7 +25,7 @@ class SessionCreateView extends StatefulWidget {
 
   final SessionManager manager;
 
-  /// 创建成功（只建条目，不启动）；调用方负责跳页并选中新会话。
+  /// 创建成功；调用方负责跳页并选中新会话，本页随后自动启动 / 连接。
   final void Function(SessionEntry) onCreated;
 
   /// 预选身份；null = 不预选（Requirement 4.3）。
@@ -88,6 +90,7 @@ class _SessionCreateViewState extends State<SessionCreateView> {
         pairTtlText: v.pairTtlText,
       );
       widget.onCreated(entry);
+      unawaited(widget.manager.start(entry.id));
     } on ArgumentError catch (e) {
       _fail('${e.message}');
     }
@@ -108,10 +111,10 @@ class _SessionCreateViewState extends State<SessionCreateView> {
         name: v.name,
         code: v.code,
         relay: v.relay,
-        long: v.long,
         connectTimeoutText: v.connectTimeoutText,
       );
       widget.onCreated(entry);
+      unawaited(widget.manager.start(entry.id));
     } on ArgumentError catch (e) {
       _fail('${e.message}');
     }
@@ -141,7 +144,6 @@ class _SessionCreateViewState extends State<SessionCreateView> {
       code: '',
       relay: last.relay.isEmpty ? relayDefine : last.relay,
       name: last.name,
-      long: last.long,
       connectTimeoutText: last.connectTimeoutText.isEmpty ? '90s' : last.connectTimeoutText,
     );
   }
@@ -191,8 +193,8 @@ class _SessionCreateViewState extends State<SessionCreateView> {
                   const SizedBox(width: 10),
                   Flexible(
                     child: Text('新建会话 · 先选身份',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                         style: C.monoStyle(size: 11.5, color: C.dim)),
                   ),
                 ],
@@ -217,8 +219,8 @@ class _SessionCreateViewState extends State<SessionCreateView> {
               if (_role == null) ...[
                 const SizedBox(height: 20),
                 Text('先在上方选择一个身份，再填写该身份的会话参数。',
-                    key: const Key('role-hint'),
-                    textAlign: TextAlign.center,
+                  key: const Key('role-hint'),
+                  textAlign: TextAlign.center,
                     style: C.sansStyle(size: 12.5, color: C.dim)),
               ],
             ],

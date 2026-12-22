@@ -17,7 +17,7 @@ Parameters:
     Description: Retention of a long-lived session record once BOTH ends are detached, seconds
   ConnectMaxPerIP:
     Type: Number
-    Default: 60
+    Default: 600
     Description: $connect dial budget per source IP per 10-minute window (separate from the hello budget)
   LogLevel:
     Type: String

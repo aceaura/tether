@@ -34,7 +34,7 @@ aws apigateway update-account --patch-operations \
 | `SessionTTLSec` | 7200 | `SESSION_TTL_SEC` | **仅临时会话**：`exp = now + ttl + grace` |
 | `LeaseSec` | 7200 | `LEASE_SEC` | 长期会话（`hello.long`）租约长度，按活动续期 |
 | `DetachedGraceSec` | 1800 | `DETACHED_GRACE_SEC` | 长期会话两端都 detached 后的保留时间 |
-| `ConnectMaxPerIP` | 60 | `CONNECT_MAX_PER_IP` | 每 IP 每 10 分钟的 `$connect` 拨号预算（独立于 hello 预算） |
+| `ConnectMaxPerIP` | 600 | `CONNECT_MAX_PER_IP` | 每 IP 每 10 分钟的 `$connect` 拨号预算（独立于 hello 预算） |
 | `LogLevel` | info | `LOG_LEVEL` | `debug` / `info` |
 
 ## 会话模式：临时 / 长期
@@ -46,8 +46,10 @@ aws apigateway update-account --patch-operations \
   最短写间隔为 `LEASE_SEC/2`（≥ 需求要求的 `LEASE_SEC/4`）；两端都 detached 时 `exp`
   被压到 `now + DETACHED_GRACE_SEC`；任一方 `bye` 立即回收会话与 OUTBOX（不变）。
   `paired` / `resumed` 帧回显 `long`，两端以回显为准。
-- `$connect` 使用独立的 `CONNECT` 限流维度（默认 60 / 10 分钟），长期会话的 resume 重拨
-  不再消耗 hello 预算（hello 仍是 20 / 10 分钟）。
+- 两种会话的客户端均每 4 分钟固定发 ping（业务流量不延后）；Lambda 只有确认 CONN 绑定和 SESS 记录仍存在时才回 pong，
+  记录缺失回 `session_not_found`。ping 的 `GetConn + GetSession` 会产生 DynamoDB 读请求，长期会话仅在达到续期阈值时写库。
+- `$connect` 使用独立的 `CONNECT` 限流维度（默认 600 / 10 分钟），长期会话的 resume 重拨
+  不再消耗 hello 预算（hello 仍是 200 / 10 分钟）。
 
 
 

@@ -22,7 +22,9 @@ void main() {
   });
 
   test('RECV buffers until the cmd continuation line', () {
-    final head = p('2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s');
+    final head = p(
+      '2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s',
+    );
     expect(head.events, isEmpty);
     expect(head.signals, isEmpty);
     final cont = p('  cmd: echo hi');
@@ -32,7 +34,9 @@ void main() {
   });
 
   test('SEND cmd on the controller side pairs with its continuation line', () {
-    final head = p('2026-12-05T10:00:00Z SEND cmd id=abc client=cli shell= cwd= timeout=120s');
+    final head = p(
+      '2026-12-05T10:00:00Z SEND cmd id=abc client=cli shell= cwd= timeout=120s',
+    );
     expect(head.events, isEmpty);
     final cont = p('  cmd: echo controller-side-ok');
     expect(cont.events.single.tag, LogTag.cmd);
@@ -40,15 +44,19 @@ void main() {
   });
 
   test('RECV without continuation still logs the request', () {
-    p('2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s');
+    p(
+      '2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s',
+    );
     final next = p('2026-12-05T10:00:01Z STOP');
     expect(next.events.first.tag, LogTag.cmd);
     expect(next.events.first.msg, contains('id=abc'));
   });
 
   test('EXEC input keeps the quoted failure reason', () {
-    final head = p('2026-12-05T10:00:02Z EXEC input id=abc injected=2 dur=5ms '
-        'failed="mouse:move: bad \\"x\\""');
+    final head = p(
+      '2026-12-05T10:00:02Z EXEC input id=abc injected=2 dur=5ms '
+      'failed="mouse:move: bad \\"x\\""',
+    );
     expect(head.events, isEmpty);
     final out = p('2026-12-05T10:00:03Z STOP');
     final ev = out.events.first;
@@ -58,22 +66,28 @@ void main() {
   });
 
   test('EXEC screen counts bytes toward outBytes', () {
-    final out = p('2026-12-05T10:00:03Z EXEC screen id=abc level=1 bytes=1234 sha=deadbeef '
-        '1280x720 monitor=0 dur=90ms');
+    final out = p(
+      '2026-12-05T10:00:03Z EXEC screen id=abc level=1 bytes=1234 sha=deadbeef '
+      '1280x720 monitor=0 dur=90ms',
+    );
     expect(out.events.single.tag, LogTag.screen);
     expect(out.events.single.bytesOut, 1234);
     expect(out.events.single.msg, contains('1280x720'));
   });
 
   test('REJECTED keeps escaped quotes in the reason', () {
-    final out = p('2026-12-05T10:00:04Z REJECTED ctrl id=abc reason="caps: \\"screen\\" unsupported"');
+    final out = p(
+      '2026-12-05T10:00:04Z REJECTED ctrl id=abc reason="caps: \\"screen\\" unsupported"',
+    );
     expect(out.events.single.tag, LogTag.warn);
     expect(out.events.single.msg, contains('screen'));
     expect(out.events.single.msg, contains('id=abc'));
   });
 
   test('RESULT block emits one event with the reply body and byte count', () {
-    final head = p('<<< RESULT id=abc client=cli shell=bash exit=0 truncated=false');
+    final head = p(
+      '<<< RESULT id=abc client=cli shell=bash exit=0 truncated=false',
+    );
     expect(head.events, isEmpty);
     p('  ----- stdout -----');
     p('  hello');
@@ -87,7 +101,9 @@ void main() {
   });
 
   test('a result carries the command it answers', () {
-    p('2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s');
+    p(
+      '2026-12-05T10:00:00Z RECV id=abc client=cli shell=bash cwd=/tmp timeout=30s',
+    );
     p('  cmd: echo hi');
     p('<<< RESULT id=abc client=cli shell=bash exit=0 truncated=false');
     p('  ----- stdout -----');
@@ -100,10 +116,13 @@ void main() {
   });
 
   test('the controller-side RECV res block carries the reply body too', () {
-    p('2026-12-05T10:00:00Z SEND cmd id=abc client=cli shell=powershell cwd= timeout=120s');
+    p(
+      '2026-12-05T10:00:00Z SEND cmd id=abc client=cli shell=powershell cwd= timeout=120s',
+    );
     p('  cmd: Get-Date');
-    final head =
-        p('2026-12-05T10:00:01Z RECV res id=abc exit=0 dur=12ms truncated=false timed_out=false');
+    final head = p(
+      '2026-12-05T10:00:01Z RECV res id=abc exit=0 dur=12ms truncated=false timed_out=false',
+    );
     expect(head.events, isEmpty);
     p('  ----- stdout -----');
     p('  line one');
@@ -148,24 +167,33 @@ void main() {
   test('paired yields the session signal plus relay event', () {
     final out = p('[paired] session 9f3a2b established');
     expect(out.signals.whereType<PairedSignal>().single.sid, '9f3a2b');
-    expect(out.events.map((e) => e.tag), containsAll([LogTag.pair, LogTag.relay]));
+    expect(
+      out.events.map((e) => e.tag),
+      containsAll([LogTag.pair, LogTag.relay]),
+    );
   });
 
   test('unreachable yields a retry signal', () {
-    final out = p('[pair] relay unreachable: dial tcp: i/o timeout (retry in 3s)');
+    final out = p(
+      '[pair] relay unreachable: dial tcp: i/o timeout (retry in 3s)',
+    );
     expect(out.signals.whereType<RetrySignal>(), hasLength(1));
     expect(out.events.single.tag, LogTag.relay);
   });
 
   test('unreachable keeps the retry duration the agent actually printed', () {
-    final out = p('[pair] relay unreachable: dial tcp: i/o timeout (retry in 1m30s)');
+    final out = p(
+      '[pair] relay unreachable: dial tcp: i/o timeout (retry in 1m30s)',
+    );
     expect(out.signals.whereType<RetrySignal>(), hasLength(1));
     expect(out.events.single.msg, contains('retry in 1m30s'));
   });
 
   test('quota reply yields a cooldown signal with the wait it announced', () {
-    final out = p('[pair] relay quota/auth window: wss: relay error rate_limited: quota '
-        '(waiting 10m0s, not exiting)');
+    final out = p(
+      '[pair] relay quota/auth window: wss: relay error rate_limited: quota '
+      '(waiting 10m0s, not exiting)',
+    );
     final sig = out.signals.whereType<CooldownSignal>().single;
     expect(sig.reason, contains('rate_limited'));
     expect(sig.wait, const Duration(minutes: 10));
@@ -173,13 +201,28 @@ void main() {
   });
 
   test('long re-pair lines yield retry signals and keep their reason', () {
-    final failed = p('[long] pairing failed: dial tcp: refused (re-pairing in 4s)');
+    final failed = p(
+      '[long] pairing failed: dial tcp: refused (re-pairing in 4s)',
+    );
     expect(failed.signals.whereType<RetrySignal>(), hasLength(1));
     expect(failed.events.single.tag, LogTag.relay);
 
-    final ended = p('[long] session ended (reason=session_closed): closed — re-pairing in 8s');
+    final ended = p(
+      '[long] session ended (reason=session_closed): closed — re-pairing in 8s',
+    );
     expect(ended.signals.whereType<RetrySignal>(), hasLength(1));
     expect(ended.events.single.msg, contains('reason=session_closed'));
+  });
+
+  test('temporary relay repair lines yield retry signals', () {
+    final ended = p(
+      '[session] session ended (reason=session_closed): re-pair required — re-pairing in 2s',
+    );
+    expect(ended.signals.whereType<RetrySignal>(), hasLength(1));
+    final failed = p(
+      '[session] pairing failed: relay unavailable (re-pairing in 4s)',
+    );
+    expect(failed.signals.whereType<RetrySignal>(), hasLength(1));
   });
 
   test('other long notices surface as warn', () {
@@ -213,12 +256,17 @@ void main() {
   test('valid line yields the pair TTL signal and no event', () {
     final out = p('  valid 12m0s; a fresh code prints if it expires');
     expect(out.events, isEmpty);
-    expect(out.signals.whereType<PairTtlSignal>().single.ttl, const Duration(minutes: 12));
+    expect(
+      out.signals.whereType<PairTtlSignal>().single.ttl,
+      const Duration(minutes: 12),
+    );
   });
 
   test('EXEC input carries the purpose sentence', () {
-    final head = p('2026-12-05T10:00:02Z EXEC input id=abc injected=2 dur=5ms '
-        'purpose="open the terminal and focus the prompt"');
+    final head = p(
+      '2026-12-05T10:00:02Z EXEC input id=abc injected=2 dur=5ms '
+      'purpose="open the terminal and focus the prompt"',
+    );
     expect(head.events, isEmpty);
     final out = p('2026-12-05T10:00:03Z STOP');
     expect(out.events.first.tag, LogTag.input);
@@ -226,8 +274,10 @@ void main() {
   });
 
   test('SEND input logs the purpose on the controller side', () {
-    final head = p('2026-12-05T10:00:02Z SEND input id=abc client=cli events=3 '
-        'purpose="click the retry button"');
+    final head = p(
+      '2026-12-05T10:00:02Z SEND input id=abc client=cli events=3 '
+      'purpose="click the retry button"',
+    );
     expect(head.events, isEmpty);
     final out = p('2026-12-05T10:00:03Z STOP');
     expect(out.events.first.tag, LogTag.input);
@@ -235,9 +285,13 @@ void main() {
   });
 
   test('input summary line becomes the readable key/mouse detail', () {
-    final head = p('2026-12-05T10:00:02Z EXEC input id=abc injected=4 dur=5ms purpose="点开设置"');
+    final head = p(
+      '2026-12-05T10:00:02Z EXEC input id=abc injected=4 dur=5ms purpose="点开设置"',
+    );
     expect(head.events, isEmpty);
-    final out = p('  4 events: key ctrl down; key c down; key c up; key ctrl up');
+    final out = p(
+      '  4 events: key ctrl down; key c down; key c up; key ctrl up',
+    );
     final ev = out.events.single;
     expect(ev.tag, LogTag.input);
     expect(ev.msg, contains('injected=4'));
@@ -263,14 +317,20 @@ void main() {
   });
 
   test('EXEC screen carries the unescaped thumbnail path', () {
-    final out = p('2026-12-05T10:00:03Z EXEC screen id=abc level=1 bytes=1234 sha=deadbeef '
-        '1280x720 monitor=0 dur=90ms thumb="C:\\\\Users\\\\ace\\\\.tether\\\\screens\\\\abc.jpg"');
-    expect(out.events.single.thumbPath, r'C:\Users\ace\.tether\screens\abc.jpg');
+    final out = p(
+      '2026-12-05T10:00:03Z EXEC screen id=abc level=1 bytes=1234 sha=deadbeef '
+      '1280x720 monitor=0 dur=90ms thumb="C:\\\\Users\\\\ace\\\\.tether\\\\screens\\\\abc.jpg"',
+    );
+    expect(
+      out.events.single.thumbPath,
+      r'C:\Users\ace\.tether\screens\abc.jpg',
+    );
   });
 
   test('RECV res maps to a result event', () {
-    final head =
-        p('2026-12-05T10:00:04Z RECV res id=abc exit=0 dur=12ms truncated=false timed_out=false');
+    final head = p(
+      '2026-12-05T10:00:04Z RECV res id=abc exit=0 dur=12ms truncated=false timed_out=false',
+    );
     expect(head.events, isEmpty);
     final next = p('2026-12-05T10:00:05Z STOP');
     expect(next.events.first.tag, LogTag.result);
@@ -278,8 +338,10 @@ void main() {
   });
 
   test('client START yields the controller start signal', () {
-    final out = p('2026-12-05T10:00:00Z START sid=9f3a name=box host=box '
-        'mode=gui os=windows arch=amd64 shell=powershell');
+    final out = p(
+      '2026-12-05T10:00:00Z START sid=9f3a name=box host=box '
+      'mode=gui os=windows arch=amd64 shell=powershell',
+    );
     final sig = out.signals.whereType<ControllerStartSignal>().single;
     expect(sig.name, 'box');
     expect(sig.host, 'box');
@@ -289,8 +351,10 @@ void main() {
   });
 
   test('an older client START line with a policy field still parses', () {
-    final out = p('2026-12-05T10:00:00Z START sid=9f3a name=box host=box policy=confirm '
-        'mode=gui os=windows arch=amd64 shell=powershell');
+    final out = p(
+      '2026-12-05T10:00:00Z START sid=9f3a name=box host=box policy=confirm '
+      'mode=gui os=windows arch=amd64 shell=powershell',
+    );
     final sig = out.signals.whereType<ControllerStartSignal>().single;
     expect(sig.name, 'box');
     expect(sig.mode, 'gui');
@@ -298,8 +362,10 @@ void main() {
   });
 
   test('START parses ttl, mode and agent version', () {
-    final out = p('2026-12-05T10:00:00Z START mode=gui host=pc user=ace '
-        'ttl=2h0m0s agent=v0.2.1');
+    final out = p(
+      '2026-12-05T10:00:00Z START mode=gui host=pc user=ace '
+      'ttl=2h0m0s agent=v0.2.1',
+    );
     final sig = out.signals.whereType<StartSignal>().single;
     expect(sig.ttl, const Duration(hours: 2));
     expect(sig.mode, 'gui');
@@ -309,8 +375,10 @@ void main() {
   });
 
   test('an older agent START line with a policy field still parses', () {
-    final out = p('2026-12-05T10:00:00Z START policy=confirm mode=gui host=pc user=ace '
-        'ttl=2h0m0s agent=v0.2.1');
+    final out = p(
+      '2026-12-05T10:00:00Z START policy=confirm mode=gui host=pc user=ace '
+      'ttl=2h0m0s agent=v0.2.1',
+    );
     final sig = out.signals.whereType<StartSignal>().single;
     expect(sig.ttl, const Duration(hours: 2));
     expect(sig.mode, 'gui');
@@ -324,7 +392,10 @@ void main() {
   });
 
   test('parseGoDuration handles h/m/s', () {
-    expect(StdoutParser.parseGoDuration('1h30m0s'), const Duration(minutes: 90));
+    expect(
+      StdoutParser.parseGoDuration('1h30m0s'),
+      const Duration(minutes: 90),
+    );
     expect(StdoutParser.parseGoDuration('15m'), const Duration(minutes: 15));
   });
 }

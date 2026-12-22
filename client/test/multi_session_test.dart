@@ -196,7 +196,7 @@ void main() {
           return ProcessResult(
             0,
             0,
-            '[{"sid":"abcdef1234","name":"box","state":"ONLINE","ttl_left_sec":-1,"long":true}]',
+            '[{"sid":"abcdef1234","name":"box","state":"ONLINE","mode":"gui","ttl_left_sec":-1,"long":true}]',
             '',
           );
         },
@@ -204,6 +204,7 @@ void main() {
       addTearDown(c.dispose);
       c.state.code = 'ABCD-1234';
       c.state.sid = 'abcdef1234';
+      expect(c.effectiveLong, isNull);
 
       await c.start();
 
@@ -213,6 +214,8 @@ void main() {
       expect(environments.single['TETHER_HOME'], home.path);
       expect(c.state.status, SessionStatus.paired);
       expect(c.state.sessionName, 'box');
+      expect(c.state.mode, 'gui');
+      expect(c.effectiveLong, isTrue);
     },
   );
 
@@ -231,13 +234,60 @@ void main() {
     );
     addTearDown(c.dispose);
     c.state.sid = 'abcdef1234';
+    expect(c.effectiveLong, isNull);
     await c.start();
 
+    expect(c.effectiveLong, isFalse);
     expect(c.ttlLeft.inSeconds, 120);
     now = now.add(const Duration(seconds: 1));
     expect(c.ttlLeft.inSeconds, 119);
     now = now.add(const Duration(seconds: 119));
     expect(c.ttlLeft, Duration.zero);
+  });
+
+  test('controller follows STALE to retrying and ONLINE back to paired', () async {
+    var remoteState = 'STALE';
+    final c = ControllerController(
+      resolveCli: () => 'fake/tether-control',
+      home: home.path,
+      runner: (cli, args, timeout, env) async => ProcessResult(
+        0,
+        0,
+        '[{"sid":"abcdef1234","name":"box","state":"$remoteState","ttl_left_sec":-1,"long":true}]',
+        '',
+      ),
+    );
+    addTearDown(c.dispose);
+    c.state.sid = 'abcdef1234';
+
+    await c.start();
+    expect(c.state.status, SessionStatus.retrying);
+    expect(c.state.remoteState, 'STALE');
+
+    remoteState = 'ONLINE';
+    await c.start();
+    expect(c.state.status, SessionStatus.paired);
+    expect(c.state.errorText, isEmpty);
+  });
+
+  test('controller never shows OFFLINE as paired', () async {
+    final c = ControllerController(
+      resolveCli: () => 'fake/tether-control',
+      home: home.path,
+      runner: (cli, args, timeout, env) async => ProcessResult(
+        0,
+        0,
+        '[{"sid":"abcdef1234","name":"box","state":"OFFLINE","ttl_left_sec":0,"long":false}]',
+        '',
+      ),
+    );
+    addTearDown(c.dispose);
+    c.state.sid = 'abcdef1234';
+    c.state.status = SessionStatus.paired;
+
+    await c.start();
+    expect(c.state.status, SessionStatus.stopped);
+    expect(c.state.errorText, contains('离线'));
   });
 
   test('start falls back to pairing when the previous sid is gone', () async {
@@ -260,10 +310,10 @@ void main() {
     await c.start();
 
     expect(calls.map((a) => a.first), ['ls', 'connect', 'ls']);
-    expect(
-      calls.where((a) => a.first == 'connect').single,
-      contains('ABCD-1234'),
-    );
+    final connectArgs = calls.where((a) => a.first == 'connect').single;
+    expect(connectArgs, contains('ABCD-1234'));
+    expect(connectArgs, isNot(contains('--mode')));
+    expect(connectArgs, isNot(contains('--long')));
     expect(c.state.status, SessionStatus.paired);
     expect(c.state.sid, 'abcdef1234');
   });

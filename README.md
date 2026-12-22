@@ -86,7 +86,9 @@ sudo "$(command -v tether-agent)" -relay "$(sed -n 's/^TETHER_RELAY_URL=//p' ~/.
 
 零运维、空置零成本、按消息数与连接分钟数计费。代价是要自己适配 API Gateway 的三个硬
 限制——消息 128 KB / 帧 32 KB、空闲 10 分钟断连、单连接最长 2 小时——这些在
-`internal/wire` 里用应用层分片、4 分钟保活与票据重连解决，对 harness 透明。分片块取
+`internal/wire` 里用应用层分片、每 4 分钟固定 ping 与票据重连解决，对 harness 透明。业务流量不会延后
+ping；relay 仅在调用方绑定关系和会话记录都存在时回 pong，记录缺失回 `session_not_found`，避免界面继续显示已连接。
+临时与长期 agent 都会因 relay 记录异常丢失而重新配对，临时会话的 TTL / 空闲自然到期和主动 bye 除外。分片块取
 90000 B（base64 后 120256 B < 128 KB），写侧再把超过 32 KB 的消息拆成 WebSocket 续帧，
 避免 API Gateway 以 1009 关闭连接；相比 16 KiB 块消息数减少约 5.5×。
 
@@ -143,6 +145,8 @@ relay/CLI/agent 须同版部署，旧版端点握手即被 `bad_version` 拒绝�
 | **临时**（默认） | 受 `-ttl`（默认 2h）+ `-idle`（默认 15m）双时长限制，到期以 `ttl_expired` / `idle_timeout` 退出 | `exp = now + ttl + grace`，到期后 resume 即 `session_not_found`（行为不变） |
 | **长期** | `-long`（env `TETHER_LONG`）：不设 TTL / 空闲上限、持续心跳、断线自动 resume（指数退避 + 抖动）；resume 被 relay 永久拒绝（`session_not_found` / `bad_ticket`）时**自动重新配对**（轮换新配对码）；遇 `rate_limited` / `unauthenticated` 退避到配额窗口之后重试，**不退出进程**，直到一方主动断开 | 按活动续期（剩余 < lease/2 才续期）、双方 detached 超 grace 才回收、`bye` 立即回收 |
 
+- 两种模式均每 4 分钟固定向 relay 发 ping 校验会话存在性。relay 会话记录异常丢失时，agent 重新配对并轮换新配对码；
+  临时会话的 TTL / 空闲自然到期、主动停止和 peer bye 不重配。
 - `-ttl` / `-idle` 在 `-long` 下**不生效**（仍校验为正数）；`-pair-ttl` 不变。
 - 线路协议**仍是 v3**，`Frame` 新增可选字段 `long`（`json:"long,omitempty"`）：老 relay 忽略它，
   两端以 `paired` / `resumed` 的**回显为准**；relay 未回显时按临时会话运行并打印降级提示。
@@ -150,8 +154,8 @@ relay/CLI/agent 须同版部署，旧版端点握手即被 `bad_version` 拒绝�
   `long`(bool)、`invalid`(bool)、`invalid_reason`（`session_not_found` / `bad_ticket`，omitempty），
   长期会话 `ttl_left_sec = -1`。**失效会话保留在池中**（`state` 保持 `OFFLINE`），`disconnect` / `release` 仍可移除。
 - 中转参数：自托管 `tether-relay` 新增 `-lease`（默认 2h）、`-detached-grace`（默认 30m）、
-  `-connect-max-per-ip`（默认 60 / 10min），**resume 帧不计 hello 预算**；
-  `relay-lambda` 的 `template.yaml` 新增参数 `LeaseSec`(7200) / `DetachedGraceSec`(1800) / `ConnectMaxPerIP`(60)，
+  `-connect-max-per-ip`（默认 600 / 10min），**resume 帧不计 hello 预算**；
+  `relay-lambda` 的 `template.yaml` 新增参数 `LeaseSec`(7200) / `DetachedGraceSec`(1800) / `ConnectMaxPerIP`(600)，
   注入环境变量 `LEASE_SEC` / `DETACHED_GRACE_SEC` / `CONNECT_MAX_PER_IP`，`SESSION_TTL_SEC` 语义与默认 7200 不变；
   `$connect` 改用独立连接预算（`RLKindConnect`），resume 拨号不再消耗 hello 预算。
 
@@ -286,20 +290,20 @@ go test -tags e2e ./test/e2e/                                  # 真二进制全
 daemon 会话池里独立的一条）。界面是两页：
 
 - **会话管理页（方案 I 单页骨架：标题栏 → tab 条 → 详情 → 状态条）**：顶部单行 **tab 条**混排全部会话
-  （每格 = 序号 + 状态点 + 名称 + 会话模式徽标 + 关闭 ×（任意状态保留，存活时先停止 / 断开）；
+  （每格 = 序号 + 状态点 + 名称 + 会话模式徽标 + 关闭 ×（任意状态保留，点击立即关闭标签，停止 / 断开在后台处理）；
   连续矩形无间距 + 右侧细分隔线；选中 = C.panel2 整块底色 +
   名称加粗 + 身份色 + 底部 2px 下划线；
   Left / Right / Home / End / Enter 键盘导航；右侧「⌄」索引列出全部会话）。最后一个 tab 后是
   **透明底的暗色「＋」新建入口**（不是 tab、随会话区滚动；永远显示并排在最后一个 tab 后，含草稿），
   点击新增一个独立的「新会话」**草稿 tab**（名称与下划线跟随各自表单
   所选身份的身份色，未选身份为中性色；× 丢弃并回落，切到其它会话时各草稿与已填表单独立保留，创建成功只把对应草稿
-  变成真实会话 tab 并选中，其余草稿保留）。选中会话的详情 = 详情头（身份徽标 + 名称 + 模式徽标 + relay / sid 前 8 位等
+  变成真实会话 tab 并选中，其余草稿保留；被控端立即启动并生成配对码，控制端立即发起连接，无需再点启动 / 重连）。选中会话的详情 = 详情头（身份徽标 + 名称 + 模式徽标 + relay / sid 前 8 位等
   元信息 + 移除）+ 冷却 / 异常 / 预算风险 warnbar + **通讯日志左主位 + 256px 状态卡右栏**。
-  启动 / 重连 / 停止等会话操作统一由右栏底部按钮完成；停止 / 断开中或移除进行中，标签 × 与详情头「移除」不可点击。
+  启动 / 重连 / 停止等会话操作统一由右栏底部按钮完成；右栏停止 / 断开进行中时，标签 × 与详情头「移除」不可点击。
   控制端重连优先按 sid 接管，接管失败后正常配对，不停止远端 agent。临时会话的标签与右栏 TTL 每秒刷新；控制端在两次远端 `ls` 校准之间
   也在本地逐秒递减；未启动时右栏显示「未开始」，不从创建条目时起消耗 TTL。右栏（卡片标题行 + 键值两列；被控端：配对码 / 复制配对码 / 停止 / 重启等，控制端：
   复制会话名 / 复制 skill 文本 / 复制会话上下文 / 断开）+ 底部 26px 状态条（左段 relay / agent 版本 /
-  关闭行为，右段每 IP 配额常量 hello 20/10min · pair 10/10min）。动作只作用于被选中的那条会话；
+  关闭行为，右段每 IP 配额常量 hello 200/10min · pair 100/10min）。动作只作用于被选中的那条会话；
   任一会话存活时关闭主窗口 = 隐藏到托盘，托盘菜单列出全部会话并可逐条停止 / 断开。
   **首次启动且零会话**时自动显示选中的「新会话」草稿 tab 和创建页（默认不预选身份），不再渲染
   「还没有会话」空态；之后可同时保留多个未配置草稿。移除最后一个真实会话时自动进入「新会话」创建页
@@ -308,13 +312,14 @@ daemon 会话池里独立的一条）。界面是两页：
   （**被控端 / 控制端，默认不预选**）；选中后移除身份选择区，只显示对应表单，可用「重新选择身份」返回。
   窗口默认与最小尺寸为 **1180×800**，两种身份在高级选项折叠时均完整显示、无垂直滚动条；展开后仍可按需滚动。
   被控端顺序：RELAY → MODE → PRIVILEGE → **会话模式（临时 / 长期，紧跟 PRIVILEGE 下方，不在高级选项内）** →
-  会话名 → 高级选项；控制端顺序：配对码 → RELAY → 会话别名 → **会话模式** → 高级选项。
-  **高级选项两种模式都默认折叠**且内容不同：被控端临时 = TTL / 空闲超时 / 配对码有效期，
+  会话名 → 高级选项；控制端顺序：配对码 → RELAY → 会话别名 → 被控端模式说明 → 高级选项。
+  **被控端高级选项两种模式都默认折叠**且内容不同：被控端临时 = TTL / 空闲超时 / 配对码有效期，
   长期 = 配对码有效期 + 说明行（**不显示** TTL / 空闲，提交不传 `-ttl` / `-idle`）；
-  控制端临时 = 连接超时，长期 = 连接超时 + 说明行。
+  控制端高级选项只有连接超时，与模式无关。
 
-会话模式语义见上文「会话时长：临时 / 长期两种会话模式」；控制端**以远端 agent 报告的模式为准**显示，
-远端临时而本端选长期时，会话因远端 TTL / 空闲到期结束会标成「远端到期」而非「本端断开」。
+shell / gui 与临时 / 长期均由被控端决定，控制端没有模式选择项，只按远端 agent 的 caps / `ls --json`
+回报展示；远端尚未回报时显示「由被控端决定」。临时会话到期结束会标成「远端到期」而非「本端断开」。
+控制端仅在 daemon 回报 `ONLINE` 时显示「已配对」，`STALE` 显示重试中，`OFFLINE` 显示已停止。
 
 ```bash
 go build -o client/assets/bin/windows/tether-agent.exe ./cmd/tether-agent

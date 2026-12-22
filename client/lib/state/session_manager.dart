@@ -63,7 +63,7 @@ class SessionEntry {
   /// 被控端：user / admin。控制端留空。
   String privilege;
 
-  /// 会话模式：true = 长期，false = 临时。
+  /// 被控端会话模式：true = 长期，false = 临时。控制端不保存本端选择。
   bool long;
   String ttlText;
   String idleText;
@@ -105,9 +105,8 @@ class SessionEntry {
   DateTime? get cooldownUntil =>
       agent?.state.cooldownUntil ?? controller?.state.cooldownUntil;
 
-  /// 会话模式以远端 agent 报告的为准（控制端）；被控端就是自己选的。
-  bool get effectiveLong =>
-      isAgent ? long : (controller?.effectiveLong ?? long);
+  /// 被控端使用本地模式；控制端只使用远端 agent 报告的模式，未知时为 null。
+  bool? get effectiveLong => isAgent ? long : controller?.effectiveLong;
 
   /// 运行时长（存活会话）；已停止的会话为 0。
   Duration get uptime {
@@ -134,7 +133,7 @@ class SessionEntry {
     'relay': relay,
     'mode': mode,
     'privilege': privilege,
-    'long': long,
+    if (isAgent) 'long': long,
     'ttlText': ttlText,
     'idleText': idleText,
     'pairTtlText': pairTtlText,
@@ -153,7 +152,7 @@ class SessionEntry {
     relay: '${j['relay'] ?? ''}',
     mode: '${j['mode'] ?? ''}',
     privilege: '${j['privilege'] ?? ''}',
-    long: j['long'] == true,
+    long: '${j['role']}' != ClientRole.controller.name && j['long'] == true,
     ttlText: '${j['ttlText'] ?? ''}',
     idleText: '${j['idleText'] ?? ''}',
     pairTtlText: '${j['pairTtlText'] ?? ''}',
@@ -178,6 +177,7 @@ class SessionManager extends ChangeNotifier {
     String? Function()? resolveCliBinary,
     AgentHost Function()? hostFactory,
     AgentHost Function(String dir)? elevatedHostFactory,
+    this.controllerRunner,
     this.extraEnv = const {},
     Random? random,
   }) : home = home ?? tetherHome(),
@@ -192,6 +192,9 @@ class SessionManager extends ChangeNotifier {
 
   /// 本进程自身是否已提权（`probeElevated()` 的结果）；已提权时不再弹第二次授权框。
   final bool selfElevated;
+
+  /// 控制端 CLI 执行器；测试可注入，生产环境走 `Process.run`。
+  final CliRunner? controllerRunner;
 
   /// 传给每个子进程 / CLI 的附加环境变量。
   final Map<String, String> extraEnv;
@@ -384,7 +387,6 @@ class SessionManager extends ChangeNotifier {
     String name = '',
     required String code,
     String relay = '',
-    bool long = false,
     String connectTimeoutText = '90s',
     String sid = '',
   }) {
@@ -401,7 +403,6 @@ class SessionManager extends ChangeNotifier {
       relay: relay.trim(),
       mode: '',
       privilege: '',
-      long: long,
       ttlText: '',
       idleText: '',
       pairTtlText: '',
@@ -461,27 +462,34 @@ class SessionManager extends ChangeNotifier {
     _sync(e);
   }
 
-  /// 从清单移除一条会话（Requirement 1.4）：先停 / 断开，再释放运行期实例。
+  /// 从清单移除一条会话（Requirement 1.4）：条目先消失，停止 / 断开与资源释放
+  /// 在后台继续。调用方仍可 await 返回的 Future 等待全部清理完成。
   /// [purgeFiles] 为 true 时一并删除该会话自己的 `<home>/agents/<id>` 与
   /// `<home>/elevated/<id>`（都是该会话独占目录，不碰共享目录）。
   Future<void> remove(String id, {bool purgeFiles = false}) async {
     final e = byId(id);
     if (e == null) return;
-    if (e.isAgent) {
-      final a = e.agent;
-      if (a != null) {
-        if (a.live) {
-          a.stop();
-        } else {
-          a.markStopped();
-        }
-      }
-    } else {
-      // force：已停止 / 失效的会话也要从 daemon 会话池里摘掉。
-      await e.controller?.disconnect(force: true);
-    }
-    _detachRuntime(e);
+    _detachRuntime(e, dispose: false);
     _sessions.remove(e);
+    final persisted = persist();
+    notifyListeners();
+    try {
+      if (e.isAgent) {
+        final a = e.agent;
+        if (a != null) {
+          if (a.live) {
+            a.stop();
+          } else {
+            a.markStopped();
+          }
+        }
+      } else {
+        // force：已停止 / 失效的会话也要从 daemon 会话池里摘掉。
+        await e.controller?.disconnect(force: true);
+      }
+    } finally {
+      _detachRuntime(e);
+    }
     if (purgeFiles) {
       for (final dir in [agentHome(e.id), elevatedDir(e.id)]) {
         try {
@@ -492,8 +500,7 @@ class SessionManager extends ChangeNotifier {
         }
       }
     }
-    await persist();
-    notifyListeners();
+    await persisted;
   }
 
   // ── 持久化 ──────────────────────────────────────────────────────────────
@@ -603,10 +610,10 @@ class SessionManager extends ChangeNotifier {
         resolveCli: _resolveCli,
         extraEnv: extraEnv,
         home: home,
+        runner: controllerRunner,
         connectTimeoutText: e.connectTimeoutText.isEmpty
             ? '90s'
             : e.connectTimeoutText,
-        long: e.long,
       );
       e.controller = c;
     }
@@ -634,19 +641,19 @@ class SessionManager extends ChangeNotifier {
       if (e.relay.isNotEmpty) c.state.relay = e.relay;
       if (e.sid.isNotEmpty) c.state.sid = e.sid;
       c.state.name = e.name;
-      c.long = e.long;
       c.connectTimeoutText = e.connectTimeoutText.isEmpty
           ? '90s'
           : e.connectTimeoutText;
     }
   }
 
-  void _detachRuntime(SessionEntry e) {
+  void _detachRuntime(SessionEntry e, {bool dispose = true}) {
     final l = _listeners.remove(e.id);
     if (l != null) {
       e.agent?.removeListener(l);
       e.controller?.removeListener(l);
     }
+    if (!dispose) return;
     e.agent?.dispose();
     e.controller?.dispose();
     e.agent = null;

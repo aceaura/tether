@@ -25,12 +25,12 @@ import (
 const (
 	ConnAuthWindow    = 10 * time.Second
 	PairMaxAttempts   = 5
-	IPMaxPairAttempts = 10
+	IPMaxPairAttempts = 100
 	IPRateWindow      = 10 * time.Minute
 	OutboxTTL         = 15 * time.Minute
 	OutboxMaxItems    = 2048
 	SessionGrace      = 10 * time.Minute
-	HelloMaxPerIP     = 20
+	HelloMaxPerIP     = 200
 	// LeaseSec is the lease of a long session (hello.long=true): instead of
 	// the fixed ttl+grace expiry it holds exp = now+LeaseSec and renews it on
 	// activity (data / ping / resume) whenever less than half is left.
@@ -41,7 +41,7 @@ const (
 	// ConnectMaxPerIP bounds new WebSocket dials per IP window. It is a
 	// separate budget from hello frames so that long-session resume dials
 	// never eat the hello budget (requirement 4.5).
-	ConnectMaxPerIP = 60
+	ConnectMaxPerIP = 600
 	PairCodeTTL     = 5 * time.Minute
 	// MinPairTTL / MaxPairTTL bound an agent-requested pair-code validity
 	// (hello.pttl). The floor keeps code rotation clear of the per-IP hello

@@ -23,14 +23,19 @@ class FakeHost extends ProcessHost {
   int get pid => 4242;
 
   @override
-  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {
+  Future<void> spawn(
+    String binary,
+    List<String> args,
+    Map<String, String> env,
+  ) async {
     this.args = args;
   }
 
   @override
   void kill() => killed = true;
 
-  void emit(String line, {bool stderr = false}) => _lines.add(HostLine(line, stderr));
+  void emit(String line, {bool stderr = false}) =>
+      _lines.add(HostLine(line, stderr));
 
   void exitWith(int code) => _exits.add(code);
 }
@@ -63,7 +68,17 @@ void main() {
     expect(c.state.status, SessionStatus.config);
     await c.start();
     expect(c.state.status, SessionStatus.starting);
-    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091', '-mode', 'shell', '-ttl', '2h']));
+    expect(
+      host.args,
+      containsAllInOrder([
+        '-relay',
+        'ws://127.0.0.1:8091',
+        '-mode',
+        'shell',
+        '-ttl',
+        '2h',
+      ]),
+    );
     expect(host.args, isNot(contains('-policy')));
     expect(host.args, isNot(contains('-confirm-stdio')));
     expect(host.args, containsAllInOrder(['-pair-ttl', '5m']));
@@ -95,6 +110,30 @@ void main() {
     expect(c.state.status, SessionStatus.stopped);
   });
 
+  test(
+    'relay repair immediately leaves paired and follows the new session',
+    () async {
+      await c.start();
+      host.emit('[paired] session old-sid established');
+      await Future<void>.delayed(Duration.zero);
+      expect(c.state.status, SessionStatus.paired);
+
+      host.emit(
+        '[session] session ended (reason=session_closed): re-pair required — re-pairing in 1s',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(c.state.status, SessionStatus.retrying);
+
+      host.emit('  PAIR CODE:  EFGH-5678');
+      await Future<void>.delayed(Duration.zero);
+      expect(c.state.status, SessionStatus.pairing);
+      host.emit('[paired] session new-sid established');
+      await Future<void>.delayed(Duration.zero);
+      expect(c.state.status, SessionStatus.paired);
+      expect(c.state.sid, 'new-sid');
+    },
+  );
+
   test('unexpected exit becomes error', () async {
     await c.start();
     host.emit('  PAIR CODE:  ABCD-1234');
@@ -114,7 +153,11 @@ void main() {
   });
 
   test('missing binary reports a build hint', () async {
-    final c2 = AgentController(host: FakeHost(), mirror: StateMirror(home.path), resolveBinary: () => null);
+    final c2 = AgentController(
+      host: FakeHost(),
+      mirror: StateMirror(home.path),
+      resolveBinary: () => null,
+    );
     c2.state.relay = 'ws://127.0.0.1:8091';
     await c2.start();
     expect(c2.binaryError, contains('go build'));
@@ -169,7 +212,9 @@ void main() {
 
   test('filtering never drops history', () async {
     await c.start();
-    host.emit('2026-12-05T10:00:00Z EXEC screen id=a level=1 bytes=10 sha=x 100x100 monitor=0 dur=1ms');
+    host.emit(
+      '2026-12-05T10:00:00Z EXEC screen id=a level=1 bytes=10 sha=x 100x100 monitor=0 dur=1ms',
+    );
     host.emit('  cmd: echo hi');
     await Future<void>.delayed(Duration.zero);
     final all = c.logs.length;

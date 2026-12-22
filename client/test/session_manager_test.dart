@@ -214,6 +214,21 @@ void main() {
     final ctl = list.firstWhere((m) => m['role'] == 'controller');
     expect(ctl['id'], c.id);
     expect(ctl['connectTimeoutText'], '2m');
+    expect(ctl.containsKey('long'), isFalse);
+    expect(c.effectiveLong, isNull);
+  });
+
+  test('legacy controller mode choices are ignored on restore', () {
+    final e = SessionEntry.fromJson({
+      'id': 'legacy-controller',
+      'role': 'controller',
+      'long': true,
+      'lastStatus': 'stopped',
+    });
+
+    expect(e.long, isFalse);
+    expect(e.effectiveLong, isNull);
+    expect(e.toJson().containsKey('long'), isFalse);
   });
 
   test('restore keeps ids, restarts only long agent sessions', () async {
@@ -290,6 +305,20 @@ void main() {
     );
     expect(((raw as Map)['sessions'] as List).length, 1);
     expect(manager.byId(a.id), isNull);
+  });
+
+  test('controller remove hides the entry before background cleanup', () async {
+    final c = manager.createController(name: 'prod', code: 'ABCD-1234');
+    c.controller!.state.sid = 'abcdef1234';
+    c.controller!.state.status = SessionStatus.paired;
+
+    final pending = manager.remove(c.id);
+
+    expect(manager.byId(c.id), isNull);
+    expect(manager.sessions, isEmpty);
+    expect(c.controller, isNotNull);
+    await pending;
+    expect(c.controller, isNull);
   });
 
   test('controller audit path is derived from the sid', () {

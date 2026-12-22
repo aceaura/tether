@@ -16,7 +16,7 @@ import (
 var errRelayRequired = errors.New("-relay is required (or set TETHER_RELAY_URL, or run 'tether-agent config')")
 
 // Pair-code validity bounds. The lower bound keeps the agent's code rotation
-// clear of the relay's per-IP hello budget (20 per 10 min); the upper bound
+// clear of the relay's per-IP hello budget (200 per 10 min); the upper bound
 // keeps a pending slot inside the relay's idle-connection window.
 const (
 	minPairTTL = time.Minute

@@ -83,7 +83,7 @@ done
 if [ -z "$connected" ]; then
   echo "L2-FAIL: connect failed after 3 attempts"
   [ -f "$SMOKE_HOME/ui-comm.log" ] && tail -25 "$SMOKE_HOME/ui-comm.log"
-  echo "relay per-IP rate limit is 20 hello/connect + 10 pair attempts per 10 minutes;"
+  echo "relay per-IP rate limit is 200 hello/connect + 100 pair attempts per 10 minutes;"
   echo "the agent and the CLI share one egress IP through HTTPS_PROXY=$HTTPS_PROXY — wait 10 minutes and rerun"
   exit 1
 fi

@@ -323,13 +323,19 @@ func (r *relay) onData(c *conn, f wire.Frame) {
 	}
 }
 
-// onPing answers pong and renews a long session's lease (a ping is activity,
-// requirement 4.2); short-lived sessions touch no state table.
+// onPing answers pong only while the caller's session still exists. This makes
+// the periodic keepalive a session existence check as well as a connection
+// keepalive; a missing record must not leave either endpoint looking paired.
 func (r *relay) onPing(c *conn) {
 	r.mu.Lock()
-	if s := r.sessions[c.sid]; s != nil {
-		r.renewLocked(s, r.now())
+	now := r.now()
+	s := r.sessions[c.sid]
+	if s == nil || (!s.long && !now.Before(s.exp)) {
+		r.mu.Unlock()
+		r.sendErr(c, wire.CodeSessionNotFound, "no such session")
+		return
 	}
+	r.renewLocked(s, now)
 	r.mu.Unlock()
 	_ = c.send(wire.Frame{T: wire.TypePong, Sid: c.sid})
 	if r.verbose {

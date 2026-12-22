@@ -533,7 +533,7 @@ func TestIPRateLimited(t *testing.T) {
 	connect(t, r, conn, ip)
 	sendFrame(t, r, conn, ip, wire.Frame{T: wire.TypePair, V: wire.ProtocolVersion, PairHash: rid() + rid(), PubKey: pubKey()})
 	if code := m.lastErrCode(conn); code != wire.CodeRateLimited {
-		t.Fatalf("11th pair err = %q, want rate_limited", code)
+		t.Fatalf("pair after budget err = %q, want rate_limited", code)
 	}
 }
 
@@ -742,6 +742,21 @@ func TestPingNoStoreWrite(t *testing.T) {
 	}
 	if after := atomic.LoadInt64(&writes); after != before {
 		t.Fatalf("ping caused %d store writes, want 0", after-before)
+	}
+}
+
+func TestPingRejectsMissingSession(t *testing.T) {
+	s, m, r := newTestRouter(t)
+	fx := setupPair(t, m, r)
+	if err := s.CloseSession(context.Background(), fx.sid); err != nil {
+		t.Fatalf("close session: %v", err)
+	}
+	sendFrame(t, r, fx.clientConn, fx.ip, wire.Frame{T: wire.TypePing})
+	if code := m.lastErrCode(fx.clientConn); code != wire.CodeSessionNotFound {
+		t.Fatalf("ping err = %q, want session_not_found", code)
+	}
+	if _, ok := m.firstOfType(fx.clientConn, wire.TypePong); ok {
+		t.Fatal("missing session still received pong")
 	}
 }
 

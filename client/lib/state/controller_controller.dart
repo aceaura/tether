@@ -35,7 +35,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
     this.extraEnv = const {},
     String? home,
     this.connectTimeoutText = '90s',
-    this.long = false,
     this.runner,
     Duration Function(int attempt)? cooldownBackoff,
     this.maxCooldownRetries = 5,
@@ -73,10 +72,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
   /// 连接超时（Go duration 文本，如 `90s` / `2m`）；解析失败时退回 90s。
   String connectTimeoutText;
 
-  /// 创建会话时选的会话模式（长期 / 临时）。远端 agent 报告的模式优先，
-  /// 见 [effectiveLong]（Requirement 3.9）。
-  bool long;
-
   final ControllerState state = ControllerState();
   final List<LogEvent> logs = [];
   @override
@@ -91,8 +86,8 @@ class ControllerController extends ChangeNotifier implements LogSource {
   /// daemon 标记的失效原因（Requirement 5.3）：会话保留在列表里，不静默删除。
   String invalidReason = '';
 
-  /// 会话模式以远端 agent 报告的为准；远端还没报告时用创建时选的。
-  bool get effectiveLong => remoteLongKnown ? remoteLong : long;
+  /// 会话模式只由远端 agent 决定；远端还没报告时模式未知。
+  bool? get effectiveLong => remoteLongKnown ? remoteLong : null;
 
   /// 长期会话没有到期（`ttl_left_sec = -1`）。
   bool get remoteNoExpiry => state.ttlLeftSec < 0;
@@ -121,7 +116,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
   bool _auditMissingWarned = false;
   String _lastLsError = '';
   String _lastInvalidReason = '';
-  bool _loggedModeMismatch = false;
   String? _skillManual;
   Timer? _retryTimer;
   int _cooldownAttempt = 0;
@@ -229,7 +223,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
     _lsCountdown = 0;
     _lastLsError = '';
     _lastInvalidReason = '';
-    _loggedModeMismatch = false;
     invalidReason = '';
     remoteLong = false;
     remoteLongKnown = false;
@@ -338,7 +331,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
     _lsCountdown = 0;
     _lastLsError = '';
     _lastInvalidReason = '';
-    _loggedModeMismatch = false;
     invalidReason = '';
     remoteLong = false;
     remoteLongKnown = false;
@@ -639,16 +631,6 @@ class ControllerController extends ChangeNotifier implements LogSource {
         remoteLong = true;
         remoteLongKnown = true;
       }
-      if (remoteLongKnown && !_loggedModeMismatch && remoteLong != long) {
-        _loggedModeMismatch = true;
-        _add(
-          LogEvent(
-            DateTime.now(),
-            LogTag.relay,
-            remoteLong ? '远端 agent 是长期会话（本端按临时创建）' : '远端 agent 是临时会话（本端按长期创建）',
-          ),
-        );
-      }
       final reason = _reasonOf(match);
       if (reason != _lastInvalidReason) {
         _lastInvalidReason = reason;
@@ -667,11 +649,28 @@ class ControllerController extends ChangeNotifier implements LogSource {
         }
         return;
       }
-      if (state.status == SessionStatus.pairing ||
-          state.status == SessionStatus.starting) {
-        state.status = SessionStatus.paired;
-        state.cooldownUntil = null;
-        state.cooldownReason = '';
+      switch (state.remoteState) {
+        case 'OFFLINE':
+          state.errorText = '远端会话已离线';
+          if (state.status != SessionStatus.stopping) {
+            state.status = SessionStatus.stopped;
+          }
+          _tailing = false;
+        case 'STALE':
+          state.errorText = '远端心跳已过期，等待恢复';
+          if (state.status != SessionStatus.stopping) {
+            state.status = SessionStatus.retrying;
+          }
+        case 'ONLINE':
+        case '':
+          if (state.status == SessionStatus.pairing ||
+              state.status == SessionStatus.starting ||
+              state.status == SessionStatus.retrying) {
+            state.status = SessionStatus.paired;
+            state.errorText = '';
+            state.cooldownUntil = null;
+            state.cooldownReason = '';
+          }
       }
     } catch (e) {
       _add(LogEvent(DateTime.now(), LogTag.warn, 'ls parse failed: $e'));

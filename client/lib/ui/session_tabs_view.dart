@@ -81,13 +81,13 @@ class _SessionTabsViewState extends State<SessionTabsView> {
     return widget.manager.byId(id);
   }
 
-  /// 10 分钟内新建 >= 3 条：预算风险 warnbar（Requirement 5.2）。
+  /// 10 分钟内新建 >= 30 条：预算风险 warnbar（Requirement 5.2）。
   bool get _budgetRisk {
     final cutoff = DateTime.now().subtract(const Duration(minutes: 10));
     return widget.manager.sessions
             .where((e) => e.createdAt.isAfter(cutoff))
             .length >=
-        3;
+        30;
   }
 
   @override
@@ -406,7 +406,11 @@ class _SessionTabsViewState extends State<SessionTabsView> {
                   modeBadgeText(e),
                   style: C.monoStyle(
                     size: 10,
-                    color: e.effectiveLong ? C.green : C.amber,
+                    color: switch (e.effectiveLong) {
+                      null => C.dim,
+                      true => C.green,
+                      false => C.amber,
+                    },
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -607,7 +611,7 @@ class SessionStatusBar extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           Text(
-            '配额 hello 20/10min · pair 10/10min',
+            '配额 hello 200/10min · pair 100/10min',
             key: const Key('quota-hint'),
             style: C.monoStyle(size: 11, color: C.faint),
           ),

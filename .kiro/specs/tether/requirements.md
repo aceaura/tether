@@ -83,12 +83,12 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 | `daemon.HoldMaxTTL` | `1 * time.Hour` | harness 排他锁上限 |
 | `relay.ConnAuthWindow` | `10 * time.Second` | 连上后必须出示配对码/票据的窗口 |
 | `relay.PairMaxAttempts` | `5` | 单个 `pair_hash` 允许的失败次数 |
-| `relay.IPMaxPairAttempts` | `10` | 单个源 IP 每 10 分钟允许的 `pair` 失败次数 |
+| `relay.IPMaxPairAttempts` | `100` | 单个源 IP 每 10 分钟允许的 `pair` 失败次数 |
 | `relay.IPRateWindow` | `10 * time.Minute` | 上一项的窗口 |
 | `relay.OutboxTTL` | `15 * time.Minute` | 暂存分片的保留时长 |
 | `relay.OutboxMaxItems` | `2048` | 单会话暂存分片条数上限 |
 | `relay.SessionGrace` | `10 * time.Minute` | 会话记录在 agent TTL 之上多留的时间 |
-| `relay.HelloMaxPerIP` | `20` | 单 IP 每 `IPRateWindow` 允许的 `hello` 次数 |
+| `relay.HelloMaxPerIP` | `200` | 单 IP 每 `IPRateWindow` 允许的 `hello` 次数 |
 | `daemon.SocketName` | `"tetherd.sock"` | Unix socket 文件名 |
 | `daemon.PipePrefix` | `` `\\.\pipe\tether-` `` | Windows 命名管道前缀，后接用户 SID |
 | `daemon.StartupTimeout` | `10 * time.Second` | CLI 等守护进程就绪的上限 |
@@ -413,7 +413,7 @@ argv、存储条目形状都写死在 `design.md` 里；`tasks.md` 的每个任�
 5. WHEN agent 因 TTL/空闲退出，THE agent SHALL 发 `bye{reason}` 帧让 client 立即得知，
    而非让 client 等到超时。
    > **已被 `multi-session-desktop` 取代**：仅适用于**临时会话**；长期会话不因 TTL / 空闲退出，只在主动
-   > 断开时发 `bye`；且远端 agent 为临时模式而控制端选长期时，会话结束应标记为「远端到期」而非「本端断开」
+   > 断开时发 `bye`；控制端不提供模式选择，远端临时会话结束应标记为「远端到期」而非「本端断开」
    > （见新 spec 需求 3.4 / 3.8 / 3.9）。
 
 ### 需求 10：Harness 接入与 skill

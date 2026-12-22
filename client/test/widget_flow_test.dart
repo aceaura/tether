@@ -82,7 +82,7 @@ void main() {
     );
   });
 
-  testWidgets('create -> manage -> start -> pair code -> filter -> stop', (
+  testWidgets('create -> auto start -> pair code -> filter -> stop', (
     tester,
   ) async {
     // 必须在 binding 的 postTest 之前释放（AgentController 起了 1 秒周期 timer），
@@ -119,19 +119,14 @@ void main() {
     await tester.pump();
     await _tap(tester, 'start-button');
 
-    // 创建只建条目：不 spawn、不 connect，并跳回会话管理页选中新会话。
+    // 创建成功立即启动，并跳回会话管理页选中新会话。
     expect(manager.sessions.length, 1);
-    expect(host.args, isEmpty);
+    expect(manager.sessions.first.status, SessionStatus.starting);
+    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));
     final id = manager.sessions.first.id;
     expect(find.byKey(Key('session-tab-$id')), findsOneWidget);
     expect(find.byKey(const Key('detail-name')), findsOneWidget);
     expect(find.byKey(const Key('relay-input')), findsNothing);
-
-    // 详情头只保留「移除」，从底部建立连接。
-    await _tap(tester, 'rail-start');
-    await tester.pump();
-    expect(manager.sessions.first.status, SessionStatus.starting);
-    expect(host.args, containsAllInOrder(['-relay', 'ws://127.0.0.1:8091']));
 
     host.emit('  PAIR CODE:  ABCD-1234');
     await tester.pump();

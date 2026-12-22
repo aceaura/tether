@@ -67,16 +67,31 @@ void main() {
   late Directory home;
   late HostFactory factory;
   late SessionManager manager;
+  late List<List<String>> cliCalls;
 
   setUp(() {
     home = Directory.systemTemp.createTempSync('tether-session-create');
     factory = HostFactory();
+    cliCalls = [];
     manager = SessionManager(
       home: home.path,
       resolveAgentBinary: () => 'fake/tether-agent',
       resolveCliBinary: () => 'fake/tether-control',
       hostFactory: factory.call,
       elevatedHostFactory: factory.elevated,
+      controllerRunner: (cli, args, timeout, env) async {
+        cliCalls.add(args);
+        if (args.first == 'connect') {
+          return ProcessResult(0, 0, 'connected: box (sid abcdef1234)\n', '');
+        }
+        return ProcessResult(
+          0,
+          0,
+          '[{"sid":"abcdef1234","name":"box","state":"ONLINE",'
+              '"ttl_left_sec":120,"long":false}]',
+          '',
+        );
+      },
       random: Random(13),
     );
   });
@@ -156,25 +171,28 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('the controller session mode sits directly below the session alias',
-      (tester) async {
+  testWidgets('the controller form defers both mode choices to the agent', (tester) async {
     tearDownInBody();
     await pumpCreate(tester);
     await _tap(tester, 'role-controller');
 
     final alias = tester.getTopLeft(find.byKey(const Key('controller-name-input')));
-    final mode = tester.getTopLeft(find.byKey(const Key('controller-session-mode-temporary')));
+    final note = tester.getTopLeft(find.byKey(const Key('controller-mode-authority-note')));
     final advanced = tester.getTopLeft(find.byKey(const Key('controller-advanced-toggle')));
 
-    expect(alias.dy, lessThan(mode.dy));
-    expect(mode.dy, lessThan(advanced.dy));
+    expect(alias.dy, lessThan(note.dy));
+    expect(note.dy, lessThan(advanced.dy));
+    expect(find.byKey(const Key('controller-session-mode-temporary')), findsNothing);
+    expect(find.byKey(const Key('controller-session-mode-long')), findsNothing);
+    expect(find.byKey(const Key('mode-shell')), findsNothing);
+    expect(find.byKey(const Key('mode-gui')), findsNothing);
     expect(find.byKey(const Key('controller-connect-timeout-input')), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
 
-  testWidgets('a long agent session submits -long without -ttl / -idle', (tester) async {
+  testWidgets('a long agent session starts immediately without -ttl / -idle', (tester) async {
     tearDownInBody();
     SessionEntry? created;
     await pumpCreate(tester, onCreated: (e) => created = e);
@@ -186,7 +204,6 @@ void main() {
     expect(created, isNotNull);
     expect(created!.long, isTrue);
 
-    await manager.start(created!.id);
     final args = factory.hosts.first.args;
     expect(args, contains('-long'));
     expect(args, isNot(contains('-ttl')));
@@ -197,7 +214,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('a temporary agent session keeps -ttl / -idle and never passes -long',
+  testWidgets('a temporary agent session starts immediately with -ttl / -idle',
       (tester) async {
     tearDownInBody();
     SessionEntry? created;
@@ -212,7 +229,6 @@ void main() {
     expect(created, isNotNull);
     expect(created!.long, isFalse);
 
-    await manager.start(created!.id);
     final args = factory.hosts.first.args;
     expect(args, containsAllInOrder(['-ttl', '90m', '-idle', '10m']));
     expect(args, isNot(contains('-long')));
@@ -232,6 +248,7 @@ void main() {
     expect(find.byKey(const Key('toast-message')), findsOneWidget);
     expect(created, isNull);
     expect(manager.sessions, isEmpty);
+    expect(cliCalls, isEmpty);
     expect(factory.hosts.every((h) => h.args.isEmpty), isTrue);
 
     // 失败后参数保留，仍停在创建页。
@@ -245,19 +262,22 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('a controller session is created without connecting', (tester) async {
+  testWidgets('a controller session connects immediately after creation', (tester) async {
     tearDownInBody();
     SessionEntry? created;
     await pumpCreate(tester, onCreated: (e) => created = e);
     await _tap(tester, 'role-controller');
     await _type(tester, 'controller-code-input', 'ABCD-1234');
-    await _tap(tester, 'controller-session-mode-long');
     await _tap(tester, 'controller-start');
 
     expect(created, isNotNull);
     expect(created!.isAgent, isFalse);
-    expect(created!.long, isTrue);
-    expect(created!.controller!.state.status.name, 'config');
+    expect(created!.long, isFalse);
+    expect(created!.effectiveLong, isFalse);
+    expect(created!.controller!.state.status, SessionStatus.paired);
+    expect(created!.controller!.state.sid, 'abcdef1234');
+    expect(cliCalls.where((args) => args.first == 'connect'), hasLength(1));
+    expect(cliCalls.first, containsAllInOrder(['connect', 'ABCD-1234']));
     expect(manager.sessions.length, 1);
 
     await tester.pumpWidget(const SizedBox());

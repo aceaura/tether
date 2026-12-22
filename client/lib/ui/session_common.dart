@@ -57,18 +57,20 @@ String displayName(SessionEntry e) {
   return e.isAgent ? '未命名被控端' : '未命名控制端';
 }
 
-/// 会话模式徽标文案：长期 = 「长期」；临时 = 「临时 <剩余/设定时长>」。
+/// 会话模式徽标文案；控制端在远端回报前显示「由被控端决定」。
 String modeBadgeText(SessionEntry e) {
-  if (e.effectiveLong) return '长期';
+  final long = e.effectiveLong;
+  if (long == null) return '由被控端决定';
+  if (long) return '长期';
   final left = ttlLeftOf(e);
   if (left != null && left > Duration.zero) return '临时 ${fmtDur(left)}';
   final text = e.isAgent ? e.ttlText.trim() : '';
   return text.isEmpty ? '临时' : '临时 $text';
 }
 
-/// 临时会话的剩余时长；长期会话恒为 null。
+/// 临时会话的剩余时长；长期或远端模式未知时恒为 null。
 Duration? ttlLeftOf(SessionEntry e) {
-  if (e.effectiveLong) return null;
+  if (e.effectiveLong != false) return null;
   final a = e.agent;
   if (a != null) return a.ttlLeft;
   final c = e.controller;
@@ -176,7 +178,7 @@ class RoleBadge extends StatelessWidget {
   }
 }
 
-/// 模式徽标：长期 = 常亮绿点「长期」；临时 = 琥珀「临时 2h」倒计时。
+/// 模式徽标：长期 = 绿色；临时 = 琥珀倒计时；控制端未知 = 灰色说明。
 class ModeBadge extends StatelessWidget {
   const ModeBadge({super.key, required this.entry});
 
@@ -185,7 +187,11 @@ class ModeBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final long = entry.effectiveLong;
-    final color = long ? C.green : C.amber;
+    final color = switch (long) {
+      null => C.dim,
+      true => C.green,
+      false => C.amber,
+    };
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

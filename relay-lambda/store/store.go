@@ -28,12 +28,12 @@ const (
 	// resolving on its own (D-18).
 	ConnByeGrace      = 15 * time.Second
 	PairMaxAttempts   = 5                // failed claims allowed per pair_hash
-	IPMaxPairAttempts = 10               // pair attempts per source IP per IPRateWindow
+	IPMaxPairAttempts = 100              // pair attempts per source IP per IPRateWindow
 	IPRateWindow      = 10 * time.Minute // window for per-IP rate limiting
 	OutboxTTL         = 15 * time.Minute // retention of stashed ciphertext chunks
 	OutboxMaxItems    = 2048             // max stashed chunks per session
 	SessionGrace      = 10 * time.Minute // session record outlives agent TTL by this
-	HelloMaxPerIP     = 20               // hello/connect budget per IP per IPRateWindow
+	HelloMaxPerIP     = 200              // hello/connect budget per IP per IPRateWindow
 
 	// LeaseSec is the lease length of a long-lived session (hello.long).
 	// Its record expires at now+LeaseSec and is renewed on activity, so a
@@ -45,7 +45,7 @@ const (
 	// ConnectMaxPerIP is the $connect (dial) budget per IP per IPRateWindow.
 	// It is deliberately separate from HelloMaxPerIP: a long session dials
 	// again on every resume, and those dials must not eat the hello budget.
-	ConnectMaxPerIP = 60
+	ConnectMaxPerIP = 600
 
 	// PairCodeTTL mirrors crypto.PairCodeTTL (5m). The relay cannot import
 	// internal/crypto, so the value is mirrored here as a named constant.

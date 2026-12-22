@@ -225,9 +225,8 @@ func TestLongRetriesPairingFailure(t *testing.T) {
 	}
 }
 
-// A temporary session must keep its single-shot behaviour: one pairing, no
-// re-pair loop.
-func TestTemporarySessionDoesNotRePair(t *testing.T) {
+// A temporary session still ends on an ordinary local transport failure.
+func TestTemporarySessionDoesNotRePairOnLocalExit(t *testing.T) {
 	t.Setenv("TETHER_HOME", t.TempDir())
 	shrinkDelays(t)
 	var pairs atomic.Int32
@@ -249,6 +248,68 @@ func TestTemporarySessionDoesNotRePair(t *testing.T) {
 	}
 	if got := pairs.Load(); got != 1 {
 		t.Fatalf("paired %d times, want 1", got)
+	}
+}
+
+// A relay-lost temporary session re-pairs instead of disappearing. Pairing
+// failures during that repair also retry; the second session still ends on bye.
+func TestTemporarySessionRePairsWhenRelayRecordIsLost(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	shrinkDelays(t)
+	var pairs, runs atomic.Int32
+	fl := longFlags()
+	fl.long = false
+	d := sessionDeps{
+		pair: func(_ context.Context, _ string, _, _ time.Duration, _ string, long bool) (transport.Transport, wss.PairedInfo, error) {
+			if long {
+				t.Error("temporary repair called pair with long=true")
+			}
+			if pairs.Add(1) == 2 {
+				return nil, wss.PairedInfo{}, errors.New("relay unavailable")
+			}
+			return &fakeConn{sid: fmt.Sprintf("sid%d", pairs.Load())}, wss.PairedInfo{}, nil
+		},
+		probe: noProbe,
+		runAgent: func(context.Context, transport.Transport, wss.PairedInfo, caps.Capabilities, agentFlags, bool, *agentcore.Audit) (string, error) {
+			if runs.Add(1) == 1 {
+				return "session_closed", fmt.Errorf("%w: %w", transport.ErrClosed, wss.ErrRePairRequired)
+			}
+			return "peer_bye", nil
+		},
+	}
+	if err := sessionLoop(context.Background(), fl, d); err != nil {
+		t.Fatalf("sessionLoop: %v", err)
+	}
+	if got := pairs.Load(); got != 3 {
+		t.Fatalf("pair attempts=%d, want 3 (initial + failed repair + repair)", got)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("agent runs=%d, want 2", got)
+	}
+}
+
+// Relay repair must not change the existing temporary lifecycle: natural TTL
+// expiry ends the process without another pairing.
+func TestTemporarySessionTTLExpiryDoesNotRePair(t *testing.T) {
+	t.Setenv("TETHER_HOME", t.TempDir())
+	var pairs atomic.Int32
+	fl := longFlags()
+	fl.long = false
+	d := sessionDeps{
+		pair: func(_ context.Context, _ string, _, _ time.Duration, _ string, _ bool) (transport.Transport, wss.PairedInfo, error) {
+			pairs.Add(1)
+			return &fakeConn{sid: "sid"}, wss.PairedInfo{}, nil
+		},
+		probe: noProbe,
+		runAgent: func(context.Context, transport.Transport, wss.PairedInfo, caps.Capabilities, agentFlags, bool, *agentcore.Audit) (string, error) {
+			return "ttl_expired", nil
+		},
+	}
+	if err := sessionLoop(context.Background(), fl, d); err != nil {
+		t.Fatalf("sessionLoop: %v", err)
+	}
+	if got := pairs.Load(); got != 1 {
+		t.Fatalf("paired %d times after TTL expiry, want 1", got)
 	}
 }
 

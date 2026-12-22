@@ -49,7 +49,7 @@ String diagnose(String tail) {
         '$relayToken is stale or the relay was redeployed.';
   }
   if (tail.contains('auth window elapsed') || tail.contains('rate_limited')) {
-    return 'DIAGNOSIS: relay per-IP rate limit (20 hello/connect + 10 pair attempts per '
+    return 'DIAGNOSIS: relay per-IP rate limit (200 hello/connect + 100 pair attempts per '
         '10 minutes). The agent and the CLI share one egress IP through $proxy, and the '
         'agent re-hellos every 3s while it retries — wait 10 minutes and rerun.';
   }

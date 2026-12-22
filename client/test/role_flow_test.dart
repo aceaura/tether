@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tether_desktop_gui/agent/models.dart';
+import 'package:tether_desktop_gui/agent/process_host.dart';
 import 'package:tether_desktop_gui/main.dart';
 import 'package:tether_desktop_gui/state/controller_controller.dart';
 import 'package:tether_desktop_gui/state/session_manager.dart';
@@ -11,10 +13,29 @@ import 'package:tether_desktop_gui/ui/controller_config_view.dart';
 import 'package:tether_desktop_gui/ui/controller_run_view.dart';
 import 'package:tether_desktop_gui/ui/session_create_view.dart';
 
+class _FakeHost extends ProcessHost {
+  final _lines = StreamController<HostLine>.broadcast();
+  final _exits = StreamController<int>.broadcast();
+
+  @override
+  Stream<HostLine> get lines => _lines.stream;
+
+  @override
+  Stream<int> get exits => _exits.stream;
+
+  @override
+  Future<void> spawn(String binary, List<String> args, Map<String, String> env) async {}
+
+  @override
+  void kill() {}
+}
+
 SessionManager _manager(Directory home) => SessionManager(
       home: home.path,
       resolveAgentBinary: () => 'fake/tether-agent',
       resolveCliBinary: () => 'fake/tether-control',
+      hostFactory: _FakeHost.new,
+      elevatedHostFactory: (_) => _FakeHost(),
     );
 
 /// 较矮窗口下表单区自带滚动，点之前先滚进视口，否则 tap 的落点会被滚动视口裁掉。
@@ -148,7 +169,7 @@ void main() {
     expect(find.byKey(const Key('pair-ttl-input')), findsNothing);
   });
 
-  testWidgets('controller advanced options follow the session mode', (tester) async {
+  testWidgets('controller advanced options contain only connection settings', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1180, 720));
     final home = Directory.systemTemp.createTempSync('tether-create-test');
     final manager = _manager(home);
@@ -161,17 +182,14 @@ void main() {
     await tester.pump();
     await _tap(tester, 'role-controller');
 
-    expect(find.byKey(const Key('controller-session-mode-temporary')), findsOneWidget);
-    expect(find.byKey(const Key('controller-session-mode-long')), findsOneWidget);
+    expect(find.byKey(const Key('controller-session-mode-temporary')), findsNothing);
+    expect(find.byKey(const Key('controller-session-mode-long')), findsNothing);
+    expect(find.byKey(const Key('controller-mode-authority-note')), findsOneWidget);
     expect(find.byKey(const Key('controller-connect-timeout-input')), findsNothing);
 
     await _tap(tester, 'controller-advanced-toggle');
     expect(find.byKey(const Key('controller-connect-timeout-input')), findsOneWidget);
     expect(find.byKey(const Key('controller-long-mode-note')), findsNothing);
-
-    await _tap(tester, 'controller-session-mode-long');
-    expect(find.byKey(const Key('controller-connect-timeout-input')), findsOneWidget);
-    expect(find.byKey(const Key('controller-long-mode-note')), findsOneWidget);
   });
 
   testWidgets('invalid input only raises the corner toast and creates nothing', (tester) async {
